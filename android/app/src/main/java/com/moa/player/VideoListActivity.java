@@ -1,9 +1,11 @@
 package com.moa.player;
 
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -12,6 +14,7 @@ import android.widget.SearchView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Videos inside one folder. */
 public class VideoListActivity extends BaseLibraryActivity {
@@ -24,6 +27,10 @@ public class VideoListActivity extends BaseLibraryActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean firstResume = true;
     private MenuItem viewItem;
+    /** Lists are shown in the order they were read: an older read finishing late is dropped. */
+    private final AtomicInteger readSeq = new AtomicInteger();
+    private int shownSeq;
+    private int plainLoads;   // reads under way that show the round progress in the middle
 
     @Override
     protected void onCreate(Bundle b) {
@@ -74,19 +81,49 @@ public class VideoListActivity extends BaseLibraryActivity {
     }
 
     @Override
-    protected void reload() {
-        progress.setVisibility(View.VISIBLE);
+    protected void load(final boolean deep) {
+        if (folderPath == null) {
+            if (deep) refreshDone();
+            return;
+        }
+        if (!deep) {
+            plainLoads++;
+            progress.setVisibility(View.VISIBLE);
+        }
+        final Context app = getApplicationContext();
+        final String folder = folderPath;
         new Thread(() -> {
-            final List<VideoItem> list = MediaRepo.inFolder(MediaRepo.load(getApplicationContext()), folderPath);
-            final Map<String, HistoryDb.Entry> h = HistoryDb.get(getApplicationContext()).all();
+            List<VideoItem> list = null;
+            Map<String, HistoryDb.Entry> h = null;
+            try {
+                List<VideoItem> all = MediaRepo.load(app);
+                if (deep) all = MediaRepo.syncWithStorage(app, all, folder);
+                list = MediaRepo.inFolder(all, folder);
+                h = HistoryDb.get(app).all();
+            } catch (RuntimeException e) {
+                Log.w("VideoListActivity", "load failed", e);
+            }
+            final int seq = readSeq.incrementAndGet();
+            final List<VideoItem> fl = list;
+            final Map<String, HistoryDb.Entry> fh = h;
             ui.post(() -> {
-                progress.setVisibility(View.GONE);
-                videos = list;
-                history = h;
-                videoAdapter.setHistory(h);
+                if (deep) refreshDone();
+                else plainLoads--;
+                if (isDestroyed()) return;
+                if (plainLoads <= 0) progress.setVisibility(View.GONE);
+                if (fl == null || fh == null || seq < shownSeq) return;
+                shownSeq = seq;
+                videos = fl;
+                history = fh;
+                videoAdapter.setHistory(fh);
                 rebuild();
             });
-        }, "media-load").start();
+        }, deep ? "media-refresh" : "media-load").start();
+    }
+
+    @Override
+    protected void onSortChanged() {
+        rebuild();
     }
 
     private void rebuild() {
@@ -170,8 +207,7 @@ public class VideoListActivity extends BaseLibraryActivity {
             if (viewItem != null) viewItem.setIcon(showingVideoGrid() ? R.drawable.ic_list : R.drawable.ic_grid);
             rebuild();
         } else if (id == R.id.m_refresh) {
-            ThumbLoader.get(this).clearMemory();
-            reload();
+            refreshFromMenu();
         } else if (id == R.id.m_settings) {
             startActivity(new Intent(this, SettingsActivity.class));
         } else {

@@ -11,8 +11,10 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** Moving, copying, renaming and deleting video files together with their subtitle files. */
@@ -67,7 +69,8 @@ final class FileOps {
         return Util.stripExt(name).toLowerCase(Locale.ROOT);
     }
 
-    private static boolean belongs(String subBase, String videoBase) {
+    /** Whether a subtitle name (without extension, lower case) goes with a video name ("movie.ko" with "movie"). */
+    static boolean belongs(String subBase, String videoBase) {
         return subBase.equals(videoBase) || subBase.startsWith(videoBase + ".")
                 || subBase.startsWith(videoBase + "_") || subBase.startsWith(videoBase + " ");
     }
@@ -180,25 +183,66 @@ final class FileOps {
 
     static DeleteResult delete(List<VideoItem> items, ContentResolver cr) {
         DeleteResult r = new DeleteResult();
+        List<File> deleted = new ArrayList<>();
         for (VideoItem v : items) {
             if (v.path == null) {
                 r.failed++;
                 continue;
             }
             File f = new File(v.path);
-            Sidecars subs = sidecarsOf(f);
             if (deleteVideo(f, v.uri, cr)) {
                 r.ok++;
                 r.gone.add(f.getAbsolutePath());
                 r.keys.add(v.key());
-                if (!subs.shared) {
-                    for (File s : subs.files) if (s.delete()) r.gone.add(s.getAbsolutePath());
-                }
+                deleted.add(f);
             } else {
                 r.failed++;
             }
         }
+        deleteSidecars(deleted, r.gone);
         return r;
+    }
+
+    /**
+     * Deletes the subtitle files of videos that were just deleted (their paths go to {@code gone}).
+     * Looked for once the videos are gone: a subtitle file that same-name videos share ("Movie.mkv"
+     * and "Movie.mp4") goes when all of them were deleted and stays while one is left, and one that
+     * belongs to a longer-named video still there ("Movie 2.srt" for "Movie 2.mp4") stays too.
+     */
+    static void deleteSidecars(List<File> deletedVideos, List<String> gone) {
+        Map<File, List<String>> byDir = new LinkedHashMap<>();
+        for (File v : deletedVideos) {
+            File d = v.getParentFile();
+            if (d == null) continue;
+            List<String> bases = byDir.get(d);
+            if (bases == null) {
+                bases = new ArrayList<>();
+                byDir.put(d, bases);
+            }
+            bases.add(base(v.getName()));
+        }
+        for (Map.Entry<File, List<String>> e : byDir.entrySet()) {
+            File[] all = e.getKey().listFiles();
+            if (all == null) continue;
+            List<String> left = new ArrayList<>();   // videos still in the folder
+            List<File> subs = new ArrayList<>();
+            for (File f : all) {
+                String n = f.getName();
+                if (SubtitleParser.isSubtitleFile(n)) {
+                    if (f.isFile()) subs.add(f);
+                } else if (mayBeVideo(n) && f.isFile()) {
+                    left.add(base(n));
+                }
+            }
+            for (File s : subs) {
+                String sb = base(s.getName());
+                // the subtitle goes with the video whose name matches it the most closely
+                int del = -1, keep = -1;
+                for (String b : e.getValue()) if (b.length() > del && belongs(sb, b)) del = b.length();
+                for (String b : left) if (b.length() > keep && belongs(sb, b)) keep = b.length();
+                if (del >= 0 && del > keep && s.delete()) gone.add(s.getAbsolutePath());
+            }
+        }
     }
 
     // ------------------------------------------------------------------ move / copy

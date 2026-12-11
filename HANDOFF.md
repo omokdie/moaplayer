@@ -1,6 +1,6 @@
 # 모아 플레이어 — 작업 인계 문서 (Handoff)
 
-> 갱신: 2026-11-17. 다음 세션은 이 문서 → `README.md` → `RELEASING.md` → `pc/README.md` · `android/README.md` 순서로 읽으면 됩니다.
+> 갱신: 2026-12-11. 다음 세션은 이 문서 → `README.md` → `RELEASING.md` → `pc/README.md` · `android/README.md` 순서로 읽으면 됩니다.
 > 원본: **GitHub `omokdie/moaplayer` (공개, main)**.
 
 ## 1. 사용자 요구사항 (반영 상태)
@@ -23,6 +23,7 @@
 | 13 | 파일 여러 개 선택해서 삭제·이름 변경 등 (휴대폰) | ✅ 1.5.0: 동영상 길게 누르기 → 선택 모드(`BaseLibraryActivity`의 `onVideoLongPress`/`onVideoTapWhileSelecting`, 툴바 위에 겹친 `sel_header`, 아래 `sel_bar`). 툴바 메뉴를 다시 만들지 않아 폴더 화면의 검색 상자가 접히지 않음. 이동·복사: `DirPicker`(저장소·하위 폴더·새 폴더, `last_target_dir`) → `FileOps.transfer`(같은 저장소는 rename, 다른 저장소는 숨긴 임시 이름 `.이름.moa-part`에 복사+fsync → 제 이름으로 바꾼 뒤 원본 삭제, 앱이 도중에 꺼져도 반쪽 파일이 동영상으로 안 보임·10분 지난 임시 파일은 다음 복사 때 정리, 1MB 단위 진행률·취소, 이름이 겹치면 "이름 (1)", 공간 확인). 자막 짝: `FileOps.sidecarsOf`("이름.", "이름_", "이름 " 로 시작하는 자막, 더 긴 이름의 다른 동영상 것은 제외, 같은 이름의 다른 파일이 있으면(사진·nfo 등 확실히 동영상이 아닌 것 빼고, 모르는 확장자도 동영상으로 봄) 옮기지 않고 복사·지우지 않음). 기록: `HistoryDb.renameKey`로 이동(파일마다 바로)·이름 변경 후에도 이어보기·표시 유지(예전 이름 변경은 기록을 지웠음). MediaStore로 이름을 바꾼 경우(권한 없음, Android 11+)는 바뀐 실제 경로(DATA)를 읽어 그리로 옮김, Android 10 이하는 MediaStore 이름 변경을 쓰지 않음. 삭제: 권한 있으면 확인 후 파일 API(+자막), 없으면 `createDeleteRequest`(여러 URI). 이름 변경은 MX처럼 한 개 선택일 때만 |
 | 14 | 첨부 이미지처럼 '새 파일'로 바꾸기 (표시) | ✅ 1.5.0: 선택 → 표시 → 마지막 재생 파일 / 새 파일 / 완료된 파일 / 없음(`HistoryDb.mark`, 스키마 그대로). 새 파일 = 기록 삭제(NEW, 자막 싱크 값이 있으면 행을 남기고 last_played=-1 → `HistoryDb.isNew`), 완료 = position=duration(진행 막대 가득, 길이 모르면 1), 없음 = position 0·last_played 0(NEW·진행·강조 없음), 마지막 재생 = last_played=now(이어보기 버튼, 이름 강조). `lastPlayed()`는 last_played>0만, `finished()`는 position>0일 때만 |
 | 15 | 블루투스로 볼 때 레이턴시 (휴대폰) | ✅ 1.5.0: `AudioDelaySink`(ForwardingAudioSink)가 `getCurrentPositionUs`를 지연만큼(재생 속도 반영) 앞당겨 보고 → 영상·내장/외부 자막이 그만큼 늦게 나옴. 시작·탐색 직후엔 첫 샘플 시각 아래로 내려가지 않음(영상이 첫 화면에서 기다림). `AudioSync`가 지금 출력(블루투스 기기 이름별·유선·USB·HDMI·스피커)을 정하고 — Android 13+는 `getAudioDevicesForAttributes(USAGE_MEDIA)`(출력 선택 창으로 바꾼 것도 반영, 재생 상태 콜백으로 갱신), 그 아래는 `AudioDeviceCallback`의 연결 순서(나중에 연결된 것) — 기기별 값(`audio_sync:<키>`, -500~+1500ms, 기본 0)을 적용. 플레이어 ⋮ → 오디오 싱크, 오디오 버튼 → 싱크 조절, 설정 → 재생. 블루투스 기기를 처음 쓸 때 한 번 안내 토스트 |
+| 16 | 위에서 아래로 쓸어내리면 폴더·파일 목록 새로고침, 자잘한 버그 (휴대폰) | ✅ 1.6.0: `PullRefreshLayout`(프레임워크만, SwipeRefreshLayout 방식: 목록이 맨 위일 때 아래로 끌면 가로채기 — 터치 슬롭·`AbsListView.canScrollList(-1)`, 길게 누르기(탭 대기+롱프레스 시간) 뒤에는 시작 안 함, `requestDisallowInterceptTouchEvent` 존중(빠른 스크롤 막대), 72dp에서 새로 고침, 원이 최소 0.5초 돌고 줄어들며 사라짐, 사라지는 중엔 새로 당기기 무시). `activity_list.xml`에서 목록 영역(FrameLayout)을 이것으로 바꿈. `BaseLibraryActivity.load(deep)`: 당기기·메뉴 "새로 고침"은 deep → `MediaRepo.syncWithStorage`(동영상이 있는 폴더들, 동영상 화면은 그 폴더만 `list()` → MediaStore에 없는 동영상 확장자 파일·디스크에 없는 행을 `MediaScannerConnection.scanFile`(없는 경로를 스캔하면 행이 지워짐), 숨김·3초 안에 바뀐(쓰는 중) 파일 제외, 이름 대소문자 무시, 폴더 자체가 없어졌으면 부모 폴더를 읽을 수 있을 때만 사라진 것으로(SD 카드 빠짐 보호), 최대 300개·목록 3초·스캔 대기 최대 12초, 스캔해도 동영상이 안 된 파일은 경로·크기·시각으로 기억해 다시 안 함) 후 다시 읽음. 선택 모드에서는 당기기 꺼짐. 목록 결과는 읽은 순서로만 반영(`readSeq`, 늦게 끝난 옛 결과가 새 목록을 덮지 않음), 실패해도 로딩 표시가 남지 않음. 버그: 폴더 삭제가 "이름." 자막만 지우고 파일 API만 쓰던 것 → `FileOps.deleteVideo`(SD 대체)·`FileOps.deleteSidecars`(동영상을 다 지운 뒤 자막을 찾아, 남은 동영상 중 더 가깝게 맞는 것이 없을 때만 지움 — 같은 이름 동영상을 함께 지우면 공유 자막도 지움), 여러 개 삭제도 같은 방식. `SubtitleParser.findSidecars`가 다른 더 긴 이름 동영상의 자막("Movie 2.srt")을 "Movie.mp4"에 붙이던 것. 폴더 정렬 "재생 시간"이 동영상 개수 순이던 것(`FolderItem.totalDuration`). 정렬 변경 때 MediaStore를 다시 읽던 것 → 다시 정렬만(`onSortChanged`). 이어보기 버튼으로 지워진 파일 → 안내 토스트. 스크린샷 실패 시 빈 사진 행·파일 정리, 비트맵 recycle |
 
 이름: 'MX Player' 이름·로고는 쓰지 않고 "모아 플레이어 / MoaPlayer"로 만들었습니다. 패키지 `com.moa.player`, Windows appId 동일.
 
@@ -49,6 +50,8 @@
 bash pc/tests/make-testmedia.sh /tmp/moa-testmedia
 MOA_TESTMEDIA=/tmp/moa-testmedia xvfb-run -a -s "-screen 0 1366x800x24" node pc/tests/smoke.js   # formats/gestures/screens/audiotracks
 # Android: 클라우드 세션에서는 Gradle 불가 → android/build-local.sh (tools/cloud/README.md), 정식 빌드는 Actions
+# Android 일부 클래스 Robolectric 시험 (Maven Central·GitHub 필요, 처음 약 1분): 당겨서 새로 고침·저장소 맞추기·자막 짝
+bash tools/cloud/robolectric/run.sh
 # APK 서명 확인
 apksigner verify --print-certs MoaPlayer-x.y.z.apk     # 정식 키 SHA-256 042d45bb68b51232…19dd787c
 ```
@@ -71,3 +74,6 @@ apksigner verify --print-certs MoaPlayer-x.y.z.apk     # 정식 키 SHA-256 042d
 7. (1.5.0) 블루투스 지연은 기기마다 달라 자동으로 잴 수 없음 → 기본 0, 사용자가 한 번 맞추면 그 기기에 저장. 실기기에서
    싱크 변경이 바로 반영되는지(늘리면 영상이 잠깐 멈췄다가 맞춰짐, 줄이면 몇 프레임 건너뜀) 확인 필요.
    여러 개 선택·이동·복사·삭제·표시도 실기기 확인 필요(SD카드 쓰기는 Android 11+ "모든 파일 접근"에서만, Android 10 이하 SD카드 루트는 쓰기 불가로 표시됨).
+8. (1.6.0) 당겨서 새로 고침의 저장소 확인은 이미 동영상이 있는 폴더만 봄 — MediaStore가 전혀 모르는 새 폴더는 찾지 못함
+   (Android 11+는 다른 앱이 넣은 파일을 MediaStore가 바로 알기 때문에 대개 문제없음). 터치 처리는 Robolectric으로 시험했지만
+   실기기에서 원 모양·움직임은 아직 못 봄.

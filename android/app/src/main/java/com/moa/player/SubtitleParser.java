@@ -505,13 +505,24 @@ public final class SubtitleParser {
         }
         if (files == null) return exact;
         String base = Util.stripExt(v.getName()).toLowerCase(Locale.ROOT);
+        // other videos whose name starts with this one's ("Movie 2.mp4" next to "Movie.mp4"):
+        // their subtitle files ("Movie 2.srt") are not this video's
+        List<String> longer = new ArrayList<>();
+        for (File f : files) {
+            String n = f.getName();
+            if (isSubtitleFile(n) || n.equals(v.getName())) continue;
+            String nb = Util.stripExt(n).toLowerCase(Locale.ROOT);
+            if (nb.length() > base.length() && FileOps.belongs(nb, base) && FileOps.mayBeVideo(n) && f.isFile()) {
+                longer.add(nb);
+            }
+        }
         List<File> partial = new ArrayList<>();
         for (File f : files) {
             String n = f.getName();
             if (!isSubtitleFile(n) || !f.isFile()) continue;
             String nb = Util.stripExt(n).toLowerCase(Locale.ROOT);
             if (nb.equals(base)) exact.add(f);
-            else if (nb.startsWith(base + ".") || nb.startsWith(base + "_") || nb.startsWith(base + " ")) partial.add(f);
+            else if (FileOps.belongs(nb, base) && !belongsToAny(nb, longer)) partial.add(f);
             else if (others != null) others.add(f);
         }
         Collections.sort(exact, new Comparator<File>() {
@@ -526,6 +537,11 @@ public final class SubtitleParser {
             });
         }
         return exact;
+    }
+
+    private static boolean belongsToAny(String subBase, List<String> videoBases) {
+        for (String b : videoBases) if (FileOps.belongs(subBase, b)) return true;
+        return false;
     }
 
     private static int extRank(String n) {

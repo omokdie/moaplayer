@@ -11,6 +11,7 @@ Android APK와 Windows 배포본을 확인용으로 만들 때 쓴 도구입니�
 | `newapi_check.py` | 컴파일된 클래스에서 minSdk(24)보다 높은 API를 호출하는 곳을 `api-versions.xml`로 찾아 줌 |
 | `pe_icon.py` | Windows exe의 아이콘 리소스를 바꿔 넣음 (electron-builder 없이 만든 portable 배포본용) |
 | `stubs/` | 컴파일 전용 애노테이션/`sun.misc.Unsafe` 스텁 (AndroidX annotation, javax, kotlin 등) |
+| `robolectric/run.sh` | Gradle 없이 Robolectric(안드로이드 15 프레임워크를 JVM에서 실행)으로 앱 클래스 일부를 시험: 당겨서 새로 고침의 터치 처리(탭·스크롤·길게 누르기와 안 부딪히는지), 새로 고침 때 저장소와 MediaStore 맞추기, 자막 파일 짝 찾기·지우기. **Maven Central과 GitHub** 접속 필요(Google Maven에만 있는 androidx.test monitor는 `android/android-test` 소스를 고정 커밋으로 받아 javac로 만듦, Kotlin 파일 2개는 `robolectric/monitor/`의 Java판으로 대신). 시험 대상 파일은 Media3가 필요 없는 것만(`run.sh`의 목록), 앱 리소스 대신 `support/R.java` |
 
 필요한 소스 (`/home/claude/tc` 아래에 git clone):
 

@@ -59,6 +59,7 @@ public abstract class BaseLibraryActivity extends Activity {
     protected Button emptyButton;
     protected ProgressBar progress;
     protected ImageButton fab;
+    protected PullRefreshLayout refresher;
     protected VideoAdapter videoAdapter;
     protected Map<String, HistoryDb.Entry> history = new HashMap<>();
 
@@ -72,6 +73,8 @@ public abstract class BaseLibraryActivity extends Activity {
     private TextView selTitle;
     private final Set<String> selected = new LinkedHashSet<>();
     private boolean selecting;
+    /** A refresh the user asked for (pull or menu) is running: the spinner turns until it is over. */
+    private boolean userRefreshing;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -85,6 +88,9 @@ public abstract class BaseLibraryActivity extends Activity {
         emptyButton = findViewById(R.id.empty_button);
         progress = findViewById(R.id.progress);
         fab = findViewById(R.id.fab);
+        refresher = findViewById(R.id.refresher);
+        refresher.setTarget(grid);
+        refresher.setOnRefreshListener(this::onPullRefresh);
         videoAdapter = new VideoAdapter(this);
         videoAdapter.setThumbs(Prefs.bool(this, Prefs.THUMBS, true));
         setupSelection();
@@ -104,7 +110,40 @@ public abstract class BaseLibraryActivity extends Activity {
         applyColumns();
     }
 
-    protected abstract void reload();
+    /**
+     * Reads the list again. {@code deep}: the user asked for it (pulled the list down or picked
+     * "새로 고침"): files that other apps added or deleted are looked for on the storage too, and
+     * {@link #refreshDone()} must be called once it is over.
+     */
+    protected abstract void load(boolean deep);
+
+    /** Reads the list again from MediaStore (after a change made in the app, on return…). */
+    protected void reload() {
+        load(false);
+    }
+
+    private void onPullRefresh() {
+        userRefreshing = true;
+        load(true);
+    }
+
+    /** "새로 고침" in the menu: the same as pulling the list down, with the same spinner. */
+    protected void refreshFromMenu() {
+        if (userRefreshing) return;
+        refresher.setRefreshing(true);
+        onPullRefresh();
+    }
+
+    /** The refresh the user asked for is over: the spinner goes away. */
+    protected void refreshDone() {
+        userRefreshing = false;
+        refresher.setRefreshing(false);
+    }
+
+    /** Another sort order was picked: the lists are sorted again (nothing needs reading again). */
+    protected void onSortChanged() {
+        reload();
+    }
 
     protected abstract boolean showingVideoGrid();
 
@@ -160,7 +199,7 @@ public abstract class BaseLibraryActivity extends Activity {
                     int idx = id >= 1000 ? id - 1000 : 0;
                     Prefs.put(this, Prefs.SORT, keys[Util.clamp(idx, 0, keys.length - 1)]);
                     Prefs.put(this, Prefs.SORT_DESC, desc.isChecked());
-                    reload();
+                    onSortChanged();
                 })
                 .setNegativeButton("취소", null)
                 .show();
@@ -234,6 +273,7 @@ public abstract class BaseLibraryActivity extends Activity {
             videoAdapter.setSelection(selected);
             selHeader.setVisibility(View.VISIBLE);
             selBar.setVisibility(View.VISIBLE);
+            refresher.setEnabled(false);   // no pull to refresh while picking files
             onSelectionModeChanged(true);
         }
         toggleSelected(videoAdapter.getItem(pos));
@@ -264,6 +304,7 @@ public abstract class BaseLibraryActivity extends Activity {
         videoAdapter.setSelection(null);
         selHeader.setVisibility(View.GONE);
         selBar.setVisibility(View.GONE);
+        refresher.setEnabled(true);
         onSelectionModeChanged(false);
     }
 
@@ -823,33 +864,25 @@ public abstract class BaseLibraryActivity extends Activity {
 
     private void deleteFolderFiles(final FolderItem f, final File dir) {
         progress.setVisibility(View.VISIBLE);
+        final Context app = getApplicationContext();
+        final List<VideoItem> videos = new ArrayList<>(f.videos);
         new Thread(() -> {
             List<String> gone = new ArrayList<>();
+            List<File> deleted = new ArrayList<>();
             int failed = 0;
-            List<String> bases = new ArrayList<>();
-            for (VideoItem v : f.videos) {
+            for (VideoItem v : videos) {
                 File file = v.path != null ? new File(v.path) : new File(dir, v.name);
-                bases.add(Util.stripExt(file.getName()).toLowerCase(java.util.Locale.ROOT));
-                if (!file.exists() || file.delete()) {
+                // SD card on Android 9 and older: through MediaStore when the file API cannot
+                if (FileOps.deleteVideo(file, v.uri, app.getContentResolver())) {
                     gone.add(file.getAbsolutePath());
-                    HistoryDb.get(this).remove(v.key());
+                    deleted.add(file);
+                    HistoryDb.get(app).remove(v.key());
                 } else {
                     failed++;
                 }
             }
-            File[] rest = dir.listFiles();
-            if (rest != null) {
-                for (File x : rest) {
-                    String nm = x.getName().toLowerCase(java.util.Locale.ROOT);
-                    if (!x.isFile() || !SubtitleParser.isSubtitleFile(x.getName())) continue;
-                    for (String b : bases) {
-                        if (nm.startsWith(b + ".")) {
-                            if (x.delete()) gone.add(x.getAbsolutePath());
-                            break;
-                        }
-                    }
-                }
-            }
+            // all their subtitle files ("Movie.ko.srt", "Movie_eng.srt"…), so the folder can go too
+            FileOps.deleteSidecars(deleted, gone);
             boolean folderGone = false;
             if (!isProtectedDir(dir)) {
                 File[] left = dir.listFiles();
@@ -872,7 +905,7 @@ public abstract class BaseLibraryActivity extends Activity {
             final boolean removed = folderGone;
             runOnUiThread(() -> {
                 progress.setVisibility(View.GONE);
-                if (bad > 0) Util.toast(this, (f.videos.size() - bad) + "개를 삭제했습니다. " + bad + "개는 지우지 못했습니다");
+                if (bad > 0) Util.toast(this, (videos.size() - bad) + "개를 삭제했습니다. " + bad + "개는 지우지 못했습니다");
                 else Util.toast(this, removed ? "폴더를 삭제했습니다" : "동영상을 삭제했습니다 (폴더에 다른 파일이 있어 폴더는 남겼습니다)");
                 refreshAfterFolderChange();
             });

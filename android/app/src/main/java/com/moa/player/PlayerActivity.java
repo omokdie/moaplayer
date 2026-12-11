@@ -2224,10 +2224,15 @@ public class PlayerActivity extends Activity implements GestureView.Callback {
         final Bitmap bmp = Bitmap.createBitmap(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), Bitmap.Config.ARGB_8888);
         try {
             PixelCopy.request(surface, bmp, result -> {
-                if (result == PixelCopy.SUCCESS) saveScreenshot(bmp);
-                else Util.toast(this, "스크린샷을 찍을 수 없습니다");
+                if (result == PixelCopy.SUCCESS) {
+                    saveScreenshot(bmp);
+                } else {
+                    bmp.recycle();
+                    Util.toast(this, "스크린샷을 찍을 수 없습니다");
+                }
             }, ui);
         } catch (Exception e) {
+            bmp.recycle();
             Util.toast(this, "스크린샷을 찍을 수 없습니다");
         }
     }
@@ -2239,6 +2244,8 @@ public class PlayerActivity extends Activity implements GestureView.Callback {
         final String name = base + "_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg";
         new Thread(() -> {
             boolean ok = false;
+            Uri uri = null;
+            File file = null;
             try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     ContentValues cv = new ContentValues();
@@ -2246,27 +2253,40 @@ public class PlayerActivity extends Activity implements GestureView.Callback {
                     cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
                     cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MoaPlayer");
                     cv.put(MediaStore.Images.Media.IS_PENDING, 1);
-                    Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                    uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
                     if (uri != null) {
-                        OutputStream os = getContentResolver().openOutputStream(uri);
-                        if (os != null) {
-                            try { ok = bmp.compress(Bitmap.CompressFormat.JPEG, 95, os); } finally { os.close(); }
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) ok = bmp.compress(Bitmap.CompressFormat.JPEG, 95, os);
                         }
-                        ContentValues done = new ContentValues();
-                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
-                        getContentResolver().update(uri, done, null, null);
+                        if (ok) {
+                            ContentValues done = new ContentValues();
+                            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                            getContentResolver().update(uri, done, null, null);
+                        }
                     }
                 } else {
                     File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "MoaPlayer");
                     //noinspection ResultOfMethodCallIgnored
                     dir.mkdirs();
-                    File f = new File(dir, name);
-                    FileOutputStream os = new FileOutputStream(f);
-                    try { ok = bmp.compress(Bitmap.CompressFormat.JPEG, 95, os); } finally { os.close(); }
-                    MediaScannerConnection.scanFile(getApplicationContext(), new String[]{f.getAbsolutePath()}, null, null);
+                    file = new File(dir, name);
+                    try (FileOutputStream os = new FileOutputStream(file)) {
+                        ok = bmp.compress(Bitmap.CompressFormat.JPEG, 95, os);
+                    }
+                    if (ok) MediaScannerConnection.scanFile(getApplicationContext(), new String[]{file.getAbsolutePath()}, null, null);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                ok = false;
             }
+            if (!ok) {
+                // no empty or broken picture left behind in the gallery
+                try {
+                    if (uri != null) getContentResolver().delete(uri, null, null);
+                } catch (Exception ignored) {
+                }
+                //noinspection ResultOfMethodCallIgnored
+                if (file != null) file.delete();
+            }
+            bmp.recycle();
             final boolean fok = ok;
             ui.post(() -> Util.toast(this, fok ? "스크린샷 저장: 사진/MoaPlayer" : "스크린샷을 저장할 수 없습니다"));
         }, "screenshot").start();

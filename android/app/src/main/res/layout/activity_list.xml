@@ -30,7 +30,9 @@
         </LinearLayout>
     </FrameLayout>
 
-    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+    <!-- pull the list down from its top to refresh it -->
+    <com.moa.player.PullRefreshLayout android:id="@+id/refresher"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
 
         <GridView android:id="@+id/grid"
             android:layout_width="match_parent" android:layout_height="match_parent"
@@ -64,7 +66,7 @@
             android:layout_gravity="bottom|end" android:layout_margin="20dp"
             android:background="@drawable/bg_fab" android:src="@drawable/ic_play"
             android:elevation="6dp" android:contentDescription="@string/resume_last" android:visibility="gone"/>
-    </FrameLayout>
+    </com.moa.player.PullRefreshLayout>
 
     <!-- multi-select actions -->
     <LinearLayout android:id="@+id/sel_bar"

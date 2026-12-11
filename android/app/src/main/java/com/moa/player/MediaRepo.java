@@ -4,18 +4,27 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Reads videos from MediaStore and groups them by folder. */
 public final class MediaRepo {
@@ -114,6 +123,7 @@ public final class MediaRepo {
             }
             f.videos.add(v);
             f.totalSize += v.size;
+            f.totalDuration += Math.max(0, v.duration);
             f.lastModified = Math.max(f.lastModified, Math.max(v.dateModified, v.dateAdded));
             if (history != null && HistoryDb.isNew(history.get(v.key()))) f.newCount++;
         }
@@ -182,7 +192,7 @@ public final class MediaRepo {
             };
         } else if ("duration".equals(by)) {
             cmp = new Comparator<FolderItem>() {
-                @Override public int compare(FolderItem a, FolderItem b) { return Integer.compare(a.videos.size(), b.videos.size()); }
+                @Override public int compare(FolderItem a, FolderItem b) { return Long.compare(a.totalDuration, b.totalDuration); }
             };
         } else {
             cmp = new Comparator<FolderItem>() {
@@ -197,6 +207,105 @@ public final class MediaRepo {
                 return desc ? -r : r;
             }
         });
+    }
+
+    // ------------------------------------------------------------------ refresh: catch up with the storage
+
+    /** File extensions the media scanner may take for video. */
+    private static final Set<String> VIDEO_EXT = new HashSet<>(Arrays.asList(
+            "mp4", "m4v", "mkv", "webm", "avi", "mov", "qt", "wmv", "asf", "flv", "f4v", "3gp", "3g2", "3gpp",
+            "ts", "m2ts", "mts", "m2t", "tp", "trp", "mpg", "mpeg", "mpe", "m2v", "vob", "ogv", "ogm", "divx",
+            "rm", "rmvb", "mxf", "dv"));
+
+    /** Files scanned once that did not become videos ("path|size|time"): left alone until they change. */
+    private static final Set<String> notVideo = Collections.synchronizedSet(new HashSet<String>());
+
+    private static final int MAX_SCAN = 300;
+
+    /**
+     * For a refresh the user asked for. MediaStore only hears of files that apps copy in or delete
+     * with plain file access when it is told (Android 10 and older, some apps). This looks in the
+     * folders that hold videos ({@code onlyFolder}: in that one only) for video files it does not
+     * list and for listed ones that are gone, has those scanned, and returns the list read again, or
+     * {@code known} when nothing was different. Not on the UI thread.
+     */
+    public static List<VideoItem> syncWithStorage(Context ctx, List<VideoItem> known, String onlyFolder) {
+        // folder -> (lower-case file name -> path) of what MediaStore lists
+        Map<String, Map<String, String>> dirs = new LinkedHashMap<>();
+        if (onlyFolder != null) {
+            if (!onlyFolder.startsWith("/")) return known;
+            dirs.put(onlyFolder, new HashMap<String, String>());
+        }
+        for (VideoItem v : known) {
+            if (v.path == null) continue;
+            File f = new File(v.path);
+            String d = f.getParent();
+            if (d == null || (onlyFolder != null && !onlyFolder.equals(d))) continue;
+            Map<String, String> names = dirs.get(d);
+            if (names == null) {
+                names = new HashMap<>();
+                dirs.put(d, names);
+            }
+            names.put(f.getName().toLowerCase(Locale.ROOT), v.path);
+        }
+        List<String> gone = new ArrayList<>();
+        Map<String, String> added = new LinkedHashMap<>();   // path -> "path|size|time"
+        long start = SystemClock.uptimeMillis(), now = System.currentTimeMillis();
+        for (Map.Entry<String, Map<String, String>> e : dirs.entrySet()) {
+            if (gone.size() + added.size() >= MAX_SCAN || SystemClock.uptimeMillis() - start > 3000) break;
+            File dir = new File(e.getKey());
+            String[] names = dir.list();
+            if (names == null) {
+                // the folder itself was deleted or renamed; not when its parent cannot be read either
+                // (an SD card taken out)
+                File parent = dir.getParentFile();
+                if (!dir.exists() && parent != null && parent.list() != null) gone.addAll(e.getValue().values());
+                continue;
+            }
+            Set<String> onDisk = new HashSet<>();
+            for (String n : names) {
+                String lower = n.toLowerCase(Locale.ROOT);
+                onDisk.add(lower);
+                if (n.startsWith(".") || !VIDEO_EXT.contains(Util.ext(n)) || e.getValue().containsKey(lower)) continue;
+                File f = new File(dir, n);
+                if (!f.isFile()) continue;
+                long mod = f.lastModified();
+                if (Math.abs(now - mod) < 3000) continue;   // still being written
+                String key = f.getPath() + "|" + f.length() + "|" + mod;
+                if (!notVideo.contains(key)) added.put(f.getPath(), key);
+            }
+            for (Map.Entry<String, String> k : e.getValue().entrySet()) {
+                if (!onDisk.contains(k.getKey()) && !new File(k.getValue()).exists()) gone.add(k.getValue());
+            }
+        }
+        if (gone.isEmpty() && added.isEmpty()) return known;
+        List<String> paths = new ArrayList<>(gone);
+        paths.addAll(added.keySet());
+        if (paths.size() > MAX_SCAN) paths = new ArrayList<>(paths.subList(0, MAX_SCAN));
+        // scanning a file that is gone takes it out of MediaStore
+        final CountDownLatch latch = new CountDownLatch(paths.size());
+        boolean finished = false;
+        try {
+            MediaScannerConnection.scanFile(ctx.getApplicationContext(), paths.toArray(new String[0]), null,
+                    (path, uri) -> latch.countDown());
+            finished = latch.await(Math.min(12000, 3000 + 300L * paths.size()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "scan failed", ex);
+        }
+        Log.i(TAG, "refresh: " + gone.size() + " gone, " + added.size() + " new, scanned " + (finished ? "all" : "some"));
+        List<VideoItem> fresh = load(ctx);
+        if (finished) {
+            // scanned and still not a video (not one really, or under .nomedia): not again next time
+            Set<String> have = new HashSet<>();
+            for (VideoItem v : fresh) if (v.path != null) have.add(v.path.toLowerCase(Locale.ROOT));
+            for (String p : paths) {
+                String key = added.get(p);
+                if (key != null && !have.contains(p.toLowerCase(Locale.ROOT))) notVideo.add(key);
+            }
+        }
+        return fresh;
     }
 
     /** Videos in the same folder as the given file path, sorted by the user's preference. */

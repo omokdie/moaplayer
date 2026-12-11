@@ -2,6 +2,7 @@ package com.moa.player;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -11,14 +12,17 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.SearchView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Folder list: the first screen, like MX Player's folder view. */
 public class MainActivity extends BaseLibraryActivity {
@@ -31,6 +35,9 @@ public class MainActivity extends BaseLibraryActivity {
     private String query = "";
     private long lastLoad;
     private boolean loading;
+    /** Lists are shown in the order they were read: a slow refresh never puts back an older list. */
+    private final AtomicInteger readSeq = new AtomicInteger();
+    private int shownSeq;
     private MenuItem viewItem;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -156,24 +163,50 @@ public class MainActivity extends BaseLibraryActivity {
     }
 
     @Override
-    protected void reload() {
-        if (loading) return;
-        loading = true;
-        if (folders.isEmpty()) progress.setVisibility(View.VISIBLE);
+    protected void load(final boolean deep) {
+        if (!hasMediaPermission()) {
+            if (deep) refreshDone();   // nothing can be read: the permission message stays
+            return;
+        }
+        if (!deep) {
+            if (loading) return;
+            loading = true;
+            if (folders.isEmpty()) progress.setVisibility(View.VISIBLE);
+        }
+        final Context app = getApplicationContext();
         new Thread(() -> {
-            final List<VideoItem> list = MediaRepo.load(getApplicationContext());
-            final Map<String, HistoryDb.Entry> h = HistoryDb.get(getApplicationContext()).all();
+            List<VideoItem> list = null;
+            Map<String, HistoryDb.Entry> h = null;
+            try {
+                list = MediaRepo.load(app);
+                if (deep) list = MediaRepo.syncWithStorage(app, list, null);
+                h = HistoryDb.get(app).all();
+            } catch (RuntimeException e) {
+                Log.w("MainActivity", "load failed", e);
+            }
+            final int seq = readSeq.incrementAndGet();
+            final List<VideoItem> fl = list;
+            final Map<String, HistoryDb.Entry> fh = h;
             ui.post(() -> {
-                loading = false;
+                if (deep) refreshDone();
+                else loading = false;
+                if (isDestroyed()) return;
+                if (!loading) progress.setVisibility(View.GONE);
+                if (fl == null || fh == null || seq < shownSeq) return;
+                shownSeq = seq;
                 lastLoad = System.currentTimeMillis();
-                progress.setVisibility(View.GONE);
-                all = list;
-                history = h;
-                videoAdapter.setHistory(h);
+                all = fl;
+                history = fh;
+                videoAdapter.setHistory(fh);
                 rebuild();
                 updateFab();
             });
-        }, "media-load").start();
+        }, deep ? "media-refresh" : "media-load").start();
+    }
+
+    @Override
+    protected void onSortChanged() {
+        rebuild();
     }
 
     private void refreshHistoryAndFolders() {
@@ -244,10 +277,18 @@ public class MainActivity extends BaseLibraryActivity {
         final HistoryDb.Entry e = HistoryDb.get(this).lastPlayed();
         if (e == null || e.uri == null) return;
         // Prefer the folder playlist so that next/previous work (may query MediaStore: off the UI thread).
+        final Context app = getApplicationContext();
         new Thread(() -> {
-            final List<VideoItem> sib = e.key != null && e.key.startsWith("/")
-                    ? MediaRepo.siblings(getApplicationContext(), e.key) : new ArrayList<VideoItem>();
+            final boolean local = e.key != null && e.key.startsWith("/");
+            // deleted or moved by another app since: say so instead of opening the player on nothing
+            final boolean missing = local && !new File(e.key).exists();
+            final List<VideoItem> sib = local && !missing ? MediaRepo.siblings(app, e.key) : new ArrayList<VideoItem>();
             ui.post(() -> {
+                if (isDestroyed()) return;
+                if (missing) {
+                    Util.toast(this, "마지막으로 재생한 파일을 찾을 수 없습니다");
+                    return;
+                }
                 for (int i = 0; i < sib.size(); i++) {
                     if (e.key.equals(sib.get(i).key())) {
                         PlayerActivity.play(this, sib, i, false);
@@ -309,8 +350,7 @@ public class MainActivity extends BaseLibraryActivity {
             updateViewItem();
             rebuild();
         } else if (id == R.id.m_refresh) {
-            ThumbLoader.get(this).clearMemory();
-            reload();
+            refreshFromMenu();
         } else if (id == R.id.m_network) {
             showNetworkDialog();
         } else if (id == R.id.m_settings) {

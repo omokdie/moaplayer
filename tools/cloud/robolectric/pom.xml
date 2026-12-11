@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Robolectric tests for app classes; run through run.sh (it lays out the sources and builds the monitor jar). -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.moa.player</groupId>
+  <artifactId>moa-robolectric</artifactId>
+  <version>1</version>
+  <properties>
+    <maven.compiler.source>17</maven.compiler.source>
+    <maven.compiler.target>17</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <android.all>15-robolectric-14663667-2</android.all>
+  </properties>
+  <dependencies>
+    <!-- Android 15 framework (plain, to compile against; Robolectric runs its instrumented copy) -->
+    <dependency>
+      <groupId>org.robolectric</groupId><artifactId>android-all</artifactId>
+      <version>${android.all}</version><scope>provided</scope>
+    </dependency>
+    <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency>
+    <dependency>
+      <groupId>org.robolectric</groupId><artifactId>robolectric</artifactId><version>4.18.1</version><scope>test</scope>
+      <exclusions>
+        <!-- only on Google's Maven: built from source by run.sh instead -->
+        <exclusion><groupId>androidx.test</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>androidx.test.espresso</groupId><artifactId>*</artifactId></exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>local</groupId><artifactId>androidx-test-monitor</artifactId><version>1</version>
+      <scope>system</scope><systemPath>${monitor.jar}</systemPath>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version>
+        <configuration><argLine>-Xmx3g</argLine><trimStackTrace>false</trimStackTrace></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
