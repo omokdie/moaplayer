@@ -1,6 +1,6 @@
 # 모아 플레이어 — 작업 인계 문서 (Handoff)
 
-> 갱신: 2026-12-11. 다음 세션은 이 문서 → `README.md` → `RELEASING.md` → `pc/README.md` · `android/README.md` 순서로 읽으면 됩니다.
+> 갱신: 2026-12-19. 다음 세션은 이 문서 → `README.md` → `RELEASING.md` → `pc/README.md` · `android/README.md` 순서로 읽으면 됩니다.
 > 원본: **GitHub `omokdie/moaplayer` (공개, main)**.
 
 ## 1. 사용자 요구사항 (반영 상태)
@@ -12,7 +12,7 @@
 | 3 | Windows 버전을 "윈도우 앱 형태"로 | ✅ NSIS 설치 프로그램(시작 메뉴·바탕화면 바로가기, 앱 목록에서 제거, 설치 위치 선택), 동영상 파일 연결, 자동 업데이트, 어두운 제목 표시줄, 작업 표시줄 ⏮⏯⏭ 버튼, 미디어 키, 점프 목록 |
 | 4 | JSE처럼 GitHub에 올리기 | ✅ 저장소 구성·Actions·Releases를 `omokdie/jse`와 같은 방식으로 (`version.json` 올려 main push → 자동 릴리스) |
 | 5 | 영상 스킵할 때 딜레이 | ✅ 1.2.0 "빠른 탐색": 건너뛰기가 ±min(간격/2, 5초) 안의 키프레임으로 바로 이동. PC: `media:keyframes`(ffprobe 창 읽기, 캐시) + HW 긴 GOP 감지, SW 복사 모드는 따라잡기 없이 키프레임에서 시작, 연속 입력 합치기, fMP4 `-frag_duration`·x264 zerolatency. Android: `SeekParameters(tol, tol)` + 연속 탭 기준점 고정. Linux 측정: 긴 GOP HW 0.5–0.9→0.2초, SW 복사 0.5–2.5→0.3–0.5초 |
-| 6 | 폴더 이름 변경·삭제 | ✅ PC: 폴더 오른쪽 클릭/⋮ (`lib:renameFolder`, `lib:deleteFolder` — 동영상+같은 이름 자막을 휴지통으로, 빈 폴더면 폴더도, Windows 기본 폴더 보호, 기록·라이브러리 경로 갱신). Android: 폴더 길게 누르기 (모든 파일 접근 권한 있으면 파일 API, 없으면 MediaStore 삭제 요청; 이름 변경은 권한 필요) |
+| 6 | 폴더 이름 변경·삭제 | ✅ PC: 폴더 오른쪽 클릭/⋮ (`lib:renameFolder`, `lib:deleteFolder` — 동영상+같은 이름 자막을 휴지통으로, 빈 폴더면 폴더도, Windows 기본 폴더 보호, 기록·라이브러리 경로 갱신). Android: 1.7.0부터 폴더 길게 누르기 = 여러 개 선택(17번), 삭제는 폴더 안의 모든 파일까지(모든 파일 접근 권한 필요, 없으면 동영상만 MediaStore 삭제 요청; 이름 변경은 권한 필요) |
 | 7 | GitHub 작업은 사이트를 열어 직접 | ✅ 내장 브라우저로 진행. 단, 비밀번호·서명 키 값 입력은 Claude가 할 수 없어 사용자가 붙여 넣음 |
 | 8 | 기능 문제 없이 최적화, 용량 줄이기 | ✅ 1.3.0: FFmpeg를 직접 빌드(`pc/scripts/build-ffmpeg.sh`: 내장 디코더·디먹서 전부 + dav1d + x264, 필요한 인코더·먹서·필터만, 네트워크·장치 없음, 185MB→25MB), 언어 파일 ko·en-US만, `dxcompiler.dll` 제외, 최대 압축 → 설치 파일 179→115MB, 설치 후 545→312MB. (`nsis.differentialPackage: false`로 105MB까지 줄일 수 있지만 차분 업데이트가 없어져 되돌림. electron-builder가 7z 필터를 끄고 압축해서(-mf=off) 더 줄이기 어려움) 썸네일·자막 캐시 자동 정리(오래된 것·용량 초과분), probe 캐시 6000개 상한, 플레이어를 닫으면 자막 루프 정지. 모든 UI 테스트를 작은 FFmpeg로 통과 |
 | 9 | 고화질 영상도 원본 화질 그대로 | ✅ 1.3.0: SW 변환에서 1080p 강제 축소 제거(설정으로 선택), CRF 20→17, 4K는 superfast, 고품질 sws_flags. HEVC Main10 지원 여부 따로 확인. Android: 스트림 해상도 제한(화면 크기) 해제. HW·SW 복사 모드는 원래 원본 그대로 |
@@ -24,6 +24,7 @@
 | 14 | 첨부 이미지처럼 '새 파일'로 바꾸기 (표시) | ✅ 1.5.0: 선택 → 표시 → 마지막 재생 파일 / 새 파일 / 완료된 파일 / 없음(`HistoryDb.mark`, 스키마 그대로). 새 파일 = 기록 삭제(NEW, 자막 싱크 값이 있으면 행을 남기고 last_played=-1 → `HistoryDb.isNew`), 완료 = position=duration(진행 막대 가득, 길이 모르면 1), 없음 = position 0·last_played 0(NEW·진행·강조 없음), 마지막 재생 = last_played=now(이어보기 버튼, 이름 강조). `lastPlayed()`는 last_played>0만, `finished()`는 position>0일 때만 |
 | 15 | 블루투스로 볼 때 레이턴시 (휴대폰) | ✅ 1.5.0: `AudioDelaySink`(ForwardingAudioSink)가 `getCurrentPositionUs`를 지연만큼(재생 속도 반영) 앞당겨 보고 → 영상·내장/외부 자막이 그만큼 늦게 나옴. 시작·탐색 직후엔 첫 샘플 시각 아래로 내려가지 않음(영상이 첫 화면에서 기다림). `AudioSync`가 지금 출력(블루투스 기기 이름별·유선·USB·HDMI·스피커)을 정하고 — Android 13+는 `getAudioDevicesForAttributes(USAGE_MEDIA)`(출력 선택 창으로 바꾼 것도 반영, 재생 상태 콜백으로 갱신), 그 아래는 `AudioDeviceCallback`의 연결 순서(나중에 연결된 것) — 기기별 값(`audio_sync:<키>`, -500~+1500ms, 기본 0)을 적용. 플레이어 ⋮ → 오디오 싱크, 오디오 버튼 → 싱크 조절, 설정 → 재생. 블루투스 기기를 처음 쓸 때 한 번 안내 토스트 |
 | 16 | 위에서 아래로 쓸어내리면 폴더·파일 목록 새로고침, 자잘한 버그 (휴대폰) | ✅ 1.6.0: `PullRefreshLayout`(프레임워크만, SwipeRefreshLayout 방식: 목록이 맨 위일 때 아래로 끌면 가로채기 — 터치 슬롭·`AbsListView.canScrollList(-1)`, 길게 누르기(탭 대기+롱프레스 시간) 뒤에는 시작 안 함, `requestDisallowInterceptTouchEvent` 존중(빠른 스크롤 막대), 72dp에서 새로 고침, 원이 최소 0.5초 돌고 줄어들며 사라짐, 사라지는 중엔 새로 당기기 무시). `activity_list.xml`에서 목록 영역(FrameLayout)을 이것으로 바꿈. `BaseLibraryActivity.load(deep)`: 당기기·메뉴 "새로 고침"은 deep → `MediaRepo.syncWithStorage`(동영상이 있는 폴더들, 동영상 화면은 그 폴더만 `list()` → MediaStore에 없는 동영상 확장자 파일·디스크에 없는 행을 `MediaScannerConnection.scanFile`(없는 경로를 스캔하면 행이 지워짐), 숨김·3초 안에 바뀐(쓰는 중) 파일 제외, 이름 대소문자 무시, 폴더 자체가 없어졌으면 부모 폴더를 읽을 수 있을 때만 사라진 것으로(SD 카드 빠짐 보호), 최대 300개·목록 3초·스캔 대기 최대 12초, 스캔해도 동영상이 안 된 파일은 경로·크기·시각으로 기억해 다시 안 함) 후 다시 읽음. 선택 모드에서는 당기기 꺼짐. 목록 결과는 읽은 순서로만 반영(`readSeq`, 늦게 끝난 옛 결과가 새 목록을 덮지 않음), 실패해도 로딩 표시가 남지 않음. 버그: 폴더 삭제가 "이름." 자막만 지우고 파일 API만 쓰던 것 → `FileOps.deleteVideo`(SD 대체)·`FileOps.deleteSidecars`(동영상을 다 지운 뒤 자막을 찾아, 남은 동영상 중 더 가깝게 맞는 것이 없을 때만 지움 — 같은 이름 동영상을 함께 지우면 공유 자막도 지움), 여러 개 삭제도 같은 방식. `SubtitleParser.findSidecars`가 다른 더 긴 이름 동영상의 자막("Movie 2.srt")을 "Movie.mp4"에 붙이던 것. 폴더 정렬 "재생 시간"이 동영상 개수 순이던 것(`FolderItem.totalDuration`). 정렬 변경 때 MediaStore를 다시 읽던 것 → 다시 정렬만(`onSortChanged`). 이어보기 버튼으로 지워진 파일 → 안내 토스트. 스크린샷 실패 시 빈 사진 행·파일 정리, 비트맵 recycle |
+| 17 | 폴더도 여러 개 선택, 폴더를 지우면 안의 모든 파일까지 (휴대폰) | ✅ 1.7.0: 폴더 목록에서 길게 누르기 → 폴더 선택 모드 (`BaseLibraryActivity.onFolderLongPress`/`onFolderTapWhileSelecting`, `selectingFolders`; 선택 키는 `FolderItem.path`, `FolderAdapter.setSelection` — 배경 강조 + 폴더 아이콘이 체크로). 예전 길게 누르기 메뉴(열기·전체 재생·이름 변경·삭제)는 없앰 → 탭/재생 버튼/이름 변경/삭제로. 위: "N / M 선택됨"·재생(폴더마다 현재 정렬로 이어 붙임)·정보(폴더 수·동영상·새 파일·크기·재생 시간)·⋮(처음부터 재생, 선택 반전; 공유 없음). 아래: 전체 선택 · 표시(폴더 안 모든 동영상에 새 파일/완료/없음 — "마지막 재생 파일"은 없음) · 이름 변경(한 개) · 삭제. 이동·복사는 폴더 선택 때 숨김. 검색 모드로 바뀌면 선택 해제, 다시 읽은 목록에서 없어진 폴더는 선택에서 빠짐. 삭제: `FileOps.planFolderDelete`(백그라운드)가 폴더를 나눔 — 통째로(`deleteTree`: 숨김 파일·하위 폴더까지, 반복문 DFS 후 깊은 폴더부터 rmdir, 심볼릭 링크는 링크만 지우고 따라가지 않음 — API 26+ `Files.isSymbolicLink`, 24·25는 실제 경로 비교; 선택한 폴더 안의 다른 선택 폴더는 빼고 셈) / 동영상만(`deleteVideosIn`: 동영상+같은 이름 자막, 남은 게 .nomedia·Thumbs.db뿐이면 폴더도): 저장소 루트·SD 루트(`/storage/XXXX`)·그 바로 아래 기본 폴더(DCIM·Download·Movies·Pictures·Music…)·Android/data·obb (`isProtected`, 경로와 실제 경로 둘 다) 와 DCIM·Pictures 안의 폴더(`isPhoto`, 카메라·스크린샷 사진 보호). 확인 창에 지워질 동영상·다른 파일·하위 폴더 개수와 크기, 동영상만 지우는 폴더 이름을 보여 줌. `deleteTree` 자체도 경로가 3단계 미만·보호 폴더·링크면 거부. 기록: 폴더가 없어지면 `HistoryDb.removePrefix`, 아니면 지운 경로만 `removeAll`(한 트랜잭션). `removePrefix`/`renamePrefix`는 키를 Java에서 비교(SQLite substr은 이모지 이름에서 어긋남 — 이름 변경 때 기록이 안 따라가던 버그도 고침). MediaStore: Android 11+는 FUSE가 알아서 반영(동영상 경로만 스캔), 10 이하는 지운 모든 경로를 스캔. 모든 파일 접근 권한이 없으면 "허용하러 가기 / 동영상만 삭제(createDeleteRequest) / 취소". 삭제 중 또 삭제하면 안내만. 시험: `tools/cloud/robolectric/test/.../FolderDeleteTest`(14개, 링크 안 따라감·보호/사진 폴더·중첩 선택·개수·기록 정리; 안전 검사를 일부러 빼면 실패하는 것 확인) |
 
 이름: 'MX Player' 이름·로고는 쓰지 않고 "모아 플레이어 / MoaPlayer"로 만들었습니다. 패키지 `com.moa.player`, Windows appId 동일.
 
@@ -50,7 +51,7 @@
 bash pc/tests/make-testmedia.sh /tmp/moa-testmedia
 MOA_TESTMEDIA=/tmp/moa-testmedia xvfb-run -a -s "-screen 0 1366x800x24" node pc/tests/smoke.js   # formats/gestures/screens/audiotracks
 # Android: 클라우드 세션에서는 Gradle 불가 → android/build-local.sh (tools/cloud/README.md), 정식 빌드는 Actions
-# Android 일부 클래스 Robolectric 시험 (Maven Central·GitHub 필요, 처음 약 1분): 당겨서 새로 고침·저장소 맞추기·자막 짝
+# Android 일부 클래스 Robolectric 시험 (Maven Central·GitHub 필요, 처음 약 1분): 당겨서 새로 고침·저장소 맞추기·자막 짝·폴더 통째로 삭제
 bash tools/cloud/robolectric/run.sh
 # APK 서명 확인
 apksigner verify --print-certs MoaPlayer-x.y.z.apk     # 정식 키 SHA-256 042d45bb68b51232…19dd787c
@@ -77,3 +78,6 @@ apksigner verify --print-certs MoaPlayer-x.y.z.apk     # 정식 키 SHA-256 042d
 8. (1.6.0) 당겨서 새로 고침의 저장소 확인은 이미 동영상이 있는 폴더만 봄 — MediaStore가 전혀 모르는 새 폴더는 찾지 못함
    (Android 11+는 다른 앱이 넣은 파일을 MediaStore가 바로 알기 때문에 대개 문제없음). 터치 처리는 Robolectric으로 시험했지만
    실기기에서 원 모양·움직임은 아직 못 봄.
+9. (1.7.0) 폴더 통째로 삭제는 DCIM·Pictures 안의 폴더(카메라·스크린샷)와 기본 폴더에서는 일부러 동영상과 자막만 지움(사진 보호 —
+   사용자가 원하면 `FileOps.planFolderDelete`의 `isPhoto` 조건을 빼면 됨). Android 9 이하 SD 카드에서는 동영상이 아닌 파일을
+   지울 수 없어 "지우지 못한 파일"로 남음. 폴더 선택 화면(강조·체크 아이콘)은 실기기에서 아직 못 봄.

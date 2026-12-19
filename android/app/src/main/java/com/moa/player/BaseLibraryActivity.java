@@ -3,6 +3,7 @@ package com.moa.player;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -61,18 +62,25 @@ public abstract class BaseLibraryActivity extends Activity {
     protected ImageButton fab;
     protected PullRefreshLayout refresher;
     protected VideoAdapter videoAdapter;
+    /** The folder list (folder screen only; null elsewhere). */
+    protected FolderAdapter folderAdapter;
     protected Map<String, HistoryDb.Entry> history = new HashMap<>();
 
     private List<VideoItem> pendingDelete;
     private VideoItem pendingRename;
     private String pendingRenameName;
-    private FolderItem pendingFolderDelete;
+    private List<FolderItem> pendingFolderDelete;
+    /** Folders are being counted for "삭제" or deleted: another folder delete waits until it is over. */
+    private boolean folderDeleteBusy;
 
-    // multi-select (MX Player style)
-    private View selHeader, selBar, selRename;
+    // multi-select (MX Player style): videos, or folders in the folder list
+    private View selHeader, selBar, selRename, selMove, selCopy;
     private TextView selTitle;
+    /** Keys of the selected videos, or paths of the selected folders. */
     private final Set<String> selected = new LinkedHashSet<>();
     private boolean selecting;
+    /** What is being selected: folders (folder list) or videos. */
+    private boolean selectingFolders;
     /** A refresh the user asked for (pull or menu) is running: the spinner turns until it is over. */
     private boolean userRefreshing;
 
@@ -243,13 +251,15 @@ public abstract class BaseLibraryActivity extends Activity {
         selBar = findViewById(R.id.sel_bar);
         selTitle = findViewById(R.id.sel_title);
         selRename = findViewById(R.id.sel_rename);
+        selMove = findViewById(R.id.sel_move);
+        selCopy = findViewById(R.id.sel_copy);
         findViewById(R.id.sel_close).setOnClickListener(v -> exitSelection());
         findViewById(R.id.sel_play).setOnClickListener(v -> playSelected(false));
         findViewById(R.id.sel_info).setOnClickListener(v -> showSelectionInfo());
         findViewById(R.id.sel_more).setOnClickListener(this::showSelectionMenu);
         findViewById(R.id.sel_all).setOnClickListener(v -> selectAllOrNone());
-        findViewById(R.id.sel_move).setOnClickListener(v -> moveOrCopySelected(false));
-        findViewById(R.id.sel_copy).setOnClickListener(v -> moveOrCopySelected(true));
+        selMove.setOnClickListener(v -> moveOrCopySelected(false));
+        selCopy.setOnClickListener(v -> moveOrCopySelected(true));
         findViewById(R.id.sel_mark).setOnClickListener(v -> showMarkDialog());
         selRename.setOnClickListener(v -> renameSelected());
         findViewById(R.id.sel_delete).setOnClickListener(v -> deleteSelected());
@@ -263,37 +273,63 @@ public abstract class BaseLibraryActivity extends Activity {
     protected void onSelectionModeChanged(boolean on) {
     }
 
+    private void startSelection(boolean folders) {
+        selecting = true;
+        selectingFolders = folders;
+        selected.clear();
+        hideKeyboard();
+        if (folders) folderAdapter.setSelection(selected);
+        else videoAdapter.setSelection(selected);
+        // folders: no move / copy (those work on files)
+        selMove.setVisibility(folders ? View.GONE : View.VISIBLE);
+        selCopy.setVisibility(folders ? View.GONE : View.VISIBLE);
+        selHeader.setVisibility(View.VISIBLE);
+        selBar.setVisibility(View.VISIBLE);
+        refresher.setEnabled(false);   // no pull to refresh while picking
+        onSelectionModeChanged(true);
+    }
+
     /** Long press on a video: selection mode with that video (or one more while selecting). */
     protected void onVideoLongPress(int pos) {
-        if (pos < 0 || pos >= videoAdapter.getCount()) return;
-        if (!selecting) {
-            selecting = true;
-            selected.clear();
-            hideKeyboard();
-            videoAdapter.setSelection(selected);
-            selHeader.setVisibility(View.VISIBLE);
-            selBar.setVisibility(View.VISIBLE);
-            refresher.setEnabled(false);   // no pull to refresh while picking files
-            onSelectionModeChanged(true);
-        }
-        toggleSelected(videoAdapter.getItem(pos));
+        if (pos < 0 || pos >= videoAdapter.getCount() || (selecting && selectingFolders)) return;
+        if (!selecting) startSelection(false);
+        toggleSelected(videoAdapter.getItem(pos).key());
     }
 
     /** A tap while selecting picks or drops the video. False when not selecting (the tap plays). */
     protected boolean onVideoTapWhileSelecting(int pos) {
         if (!selecting) return false;
-        if (pos >= 0 && pos < videoAdapter.getCount()) toggleSelected(videoAdapter.getItem(pos));
+        if (!selectingFolders && pos >= 0 && pos < videoAdapter.getCount()) toggleSelected(videoAdapter.getItem(pos).key());
         return true;
     }
 
-    private void toggleSelected(VideoItem v) {
-        String k = v.key();
-        if (!selected.remove(k)) selected.add(k);
+    /** Long press on a folder in the folder list: selection mode with that folder (or one more while selecting). */
+    protected void onFolderLongPress(int pos) {
+        if (folderAdapter == null || pos < 0 || pos >= folderAdapter.getCount() || (selecting && !selectingFolders)) return;
+        if (!selecting) startSelection(true);
+        toggleSelected(folderAdapter.getItem(pos).path);
+    }
+
+    /** A tap while selecting picks or drops the folder. False when not selecting (the tap opens it). */
+    protected boolean onFolderTapWhileSelecting(int pos) {
+        if (!selecting) return false;
+        if (selectingFolders && pos >= 0 && pos < folderAdapter.getCount()) toggleSelected(folderAdapter.getItem(pos).path);
+        return true;
+    }
+
+    private void toggleSelected(String key) {
+        if (!selected.remove(key)) selected.add(key);
         if (selected.isEmpty()) {
             exitSelection();
             return;
         }
-        videoAdapter.notifyDataSetChanged();
+        selectionChanged();
+    }
+
+    /** The rows show the new selection, the header the new count. */
+    private void selectionChanged() {
+        if (selectingFolders) folderAdapter.notifyDataSetChanged();
+        else videoAdapter.notifyDataSetChanged();
         updateSelectionBar();
     }
 
@@ -301,56 +337,83 @@ public abstract class BaseLibraryActivity extends Activity {
         if (!selecting) return;
         selecting = false;
         selected.clear();
-        videoAdapter.setSelection(null);
+        if (selectingFolders) folderAdapter.setSelection(null);
+        else videoAdapter.setSelection(null);
+        selectingFolders = false;
         selHeader.setVisibility(View.GONE);
         selBar.setVisibility(View.GONE);
         refresher.setEnabled(true);
         onSelectionModeChanged(false);
     }
 
-    /** After the list was rebuilt: drop videos that are gone, update the count. */
+    /** Keys of everything that can be selected now (folder paths or video keys), in list order. */
+    private List<String> shownKeys() {
+        List<String> out = new ArrayList<>();
+        if (selectingFolders) {
+            for (FolderItem f : folderAdapter.getItems()) out.add(f.path);
+        } else {
+            for (VideoItem v : videoAdapter.getItems()) out.add(v.key());
+        }
+        return out;
+    }
+
+    /** After the list was rebuilt: drop what is gone, update the count. */
     protected void syncSelection() {
         if (!selecting) return;
-        Set<String> shown = new HashSet<>();
-        for (VideoItem v : videoAdapter.getItems()) shown.add(v.key());
-        selected.retainAll(shown);
+        selected.retainAll(new HashSet<>(shownKeys()));
         if (selected.isEmpty()) exitSelection();
         else updateSelectionBar();
     }
 
     private void updateSelectionBar() {
-        selTitle.setText(selected.size() + " / " + videoAdapter.getCount() + " 선택됨");
-        selRename.setAlpha(selected.size() == 1 ? 1f : 0.35f);   // like MX: one file at a time
+        int shown = selectingFolders ? folderAdapter.getCount() : videoAdapter.getCount();
+        selTitle.setText(selected.size() + " / " + shown + " 선택됨");
+        selRename.setAlpha(selected.size() == 1 ? 1f : 0.35f);   // like MX: one at a time
     }
 
-    /** The selected videos in list order. */
+    /** The selected videos in list order; with folders selected, all their videos (each folder sorted). */
     private List<VideoItem> selectedItems() {
         List<VideoItem> out = new ArrayList<>();
+        if (selectingFolders) {
+            for (FolderItem f : selectedFolders()) {
+                List<VideoItem> list = new ArrayList<>(f.videos);
+                MediaRepo.sortVideos(list, sortBy(), sortDesc());
+                out.addAll(list);
+            }
+            return out;
+        }
         for (VideoItem v : videoAdapter.getItems()) if (selected.contains(v.key())) out.add(v);
         return out;
     }
 
+    /** The selected folders in list order (none while selecting videos). */
+    private List<FolderItem> selectedFolders() {
+        List<FolderItem> out = new ArrayList<>();
+        if (!selectingFolders) return out;
+        for (FolderItem f : folderAdapter.getItems()) if (selected.contains(f.path)) out.add(f);
+        return out;
+    }
+
     private void selectAllOrNone() {
-        if (selected.size() >= videoAdapter.getCount()) {
+        List<String> keys = shownKeys();
+        if (selected.size() >= keys.size()) {
             exitSelection();
             return;
         }
-        for (VideoItem v : videoAdapter.getItems()) selected.add(v.key());
-        videoAdapter.notifyDataSetChanged();
-        updateSelectionBar();
+        selected.addAll(keys);
+        selectionChanged();
     }
 
     private void invertSelection() {
         Set<String> next = new LinkedHashSet<>();
-        for (VideoItem v : videoAdapter.getItems()) if (!selected.contains(v.key())) next.add(v.key());
+        for (String k : shownKeys()) if (!selected.contains(k)) next.add(k);
         selected.clear();
         selected.addAll(next);
         if (selected.isEmpty()) {
             exitSelection();
             return;
         }
-        videoAdapter.notifyDataSetChanged();
-        updateSelectionBar();
+        selectionChanged();
     }
 
     @Override
@@ -381,7 +444,7 @@ public abstract class BaseLibraryActivity extends Activity {
         PopupMenu pm = new PopupMenu(this, anchor);
         Menu m = pm.getMenu();
         m.add(0, 1, 0, "처음부터 재생");
-        m.add(0, 2, 0, "공유");
+        if (!selectingFolders) m.add(0, 2, 0, "공유");
         m.add(0, 3, 0, "선택 반전");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -396,6 +459,10 @@ public abstract class BaseLibraryActivity extends Activity {
     }
 
     private void showSelectionInfo() {
+        if (selectingFolders) {
+            showFolderInfo(selectedFolders());
+            return;
+        }
         List<VideoItem> items = selectedItems();
         if (items.isEmpty()) return;
         if (items.size() == 1) {
@@ -420,13 +487,53 @@ public abstract class BaseLibraryActivity extends Activity {
                 .setPositiveButton("확인", null).show();
     }
 
+    private void showFolderInfo(List<FolderItem> folders) {
+        if (folders.isEmpty()) return;
+        int videos = 0, fresh = 0;
+        long size = 0, dur = 0;
+        for (FolderItem f : folders) {
+            videos += f.videos.size();
+            fresh += f.newCount;
+            size += Math.max(0, f.totalSize);
+            dur += Math.max(0, f.totalDuration);
+        }
+        StringBuilder sb = new StringBuilder();
+        if (folders.size() == 1) {
+            FolderItem f = folders.get(0);
+            sb.append("폴더: ").append(f.name).append('\n');
+            if (f.path != null && f.path.startsWith("/")) sb.append("위치: ").append(FolderAdapter.shortPath(f.path)).append('\n');
+        } else {
+            sb.append("선택한 폴더: ").append(folders.size()).append("개\n");
+        }
+        sb.append("동영상: ").append(videos).append("개\n");
+        if (fresh > 0) sb.append("새 파일: ").append(fresh).append("개\n");
+        if (size > 0) sb.append("전체 크기: ").append(Util.size(size)).append('\n');
+        if (dur > 0) sb.append("전체 재생 시간: ").append(Util.time(dur)).append('\n');
+        new AlertDialog.Builder(this).setTitle("정보").setMessage(sb.toString().trim())
+                .setPositiveButton("확인", null).show();
+    }
+
     // ------------------------------------------------------------------ 표시 (mark as)
 
     private static final String[] MARKS = {"마지막 재생 파일", "새 파일", "완료된 파일", "없음"};
+    /** For folders: all their videos at once (one of many cannot be "the last played one"). */
+    private static final String[] FOLDER_MARKS = {"새 파일", "완료된 파일", "없음"};
+    private static final int[] FOLDER_MARK_KINDS = {HistoryDb.MARK_NEW, HistoryDb.MARK_DONE, HistoryDb.MARK_NONE};
 
     private void showMarkDialog() {
         final List<VideoItem> items = selectedItems();
         if (items.isEmpty()) return;
+        if (selectingFolders) {
+            new AlertDialog.Builder(this)
+                    .setTitle("동영상 " + items.size() + "개 표시")
+                    .setSingleChoiceItems(FOLDER_MARKS, -1, (d, which) -> {
+                        d.dismiss();
+                        applyMark(items, FOLDER_MARK_KINDS[which]);
+                    })
+                    .setNegativeButton("취소", null)
+                    .show();
+            return;
+        }
         int checked = items.size() == 1 ? currentMark(items.get(0)) : -1;
         new AlertDialog.Builder(this)
                 .setTitle("표시")
@@ -489,6 +596,16 @@ public abstract class BaseLibraryActivity extends Activity {
     }
 
     private void renameSelected() {
+        if (selectingFolders) {
+            List<FolderItem> folders = selectedFolders();
+            if (folders.size() != 1) {
+                Util.toast(this, "이름 변경은 폴더를 하나만 선택했을 때 할 수 있습니다");
+                return;
+            }
+            exitSelection();
+            askRenameFolder(folders.get(0));
+            return;
+        }
         List<VideoItem> items = selectedItems();
         if (items.size() != 1) {
             Util.toast(this, "이름 변경은 파일을 하나만 선택했을 때 할 수 있습니다");
@@ -499,6 +616,10 @@ public abstract class BaseLibraryActivity extends Activity {
     }
 
     private void deleteSelected() {
+        if (selectingFolders) {
+            deleteSelectedFolders();
+            return;
+        }
         final List<VideoItem> items = selectedItems();
         if (items.isEmpty()) return;
         if (canManageFiles() && allHavePaths(items)) {
@@ -551,6 +672,7 @@ public abstract class BaseLibraryActivity extends Activity {
     }
 
     private void moveOrCopySelected(final boolean copy) {
+        if (selectingFolders) return;   // not offered for folders
         final List<VideoItem> items = selectedItems();
         if (items.isEmpty()) return;
         if (!canManageFiles()) {
@@ -673,24 +795,7 @@ public abstract class BaseLibraryActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ folders (rename / delete)
-
-    /** Long-press menu for a folder in the folder list. */
-    protected void showFolderActions(final FolderItem f) {
-        final String[] items = {"열기", "전체 재생", "이름 변경", "삭제"};
-        new AlertDialog.Builder(this)
-                .setTitle(f.name)
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0: openFolder(f); break;
-                        case 1: playFolder(f); break;
-                        case 2: askRenameFolder(f); break;
-                        case 3: askDeleteFolder(f); break;
-                        default: break;
-                    }
-                })
-                .show();
-    }
+    // ------------------------------------------------------------------ folders (open / rename / delete)
 
     protected void openFolder(FolderItem f) {
         Intent i = new Intent(this, VideoListActivity.class);
@@ -699,35 +804,9 @@ public abstract class BaseLibraryActivity extends Activity {
         startActivity(i);
     }
 
-    private void playFolder(FolderItem f) {
-        if (f.videos.isEmpty()) return;
-        List<VideoItem> list = new ArrayList<>(f.videos);
-        MediaRepo.sortVideos(list, Prefs.str(this, Prefs.SORT, "name"), Prefs.bool(this, Prefs.SORT_DESC, false));
-        PlayerActivity.play(this, list, 0, false);
-    }
-
-    /** Real directory behind a folder entry (null when MediaStore only gave a relative path). */
-    private static File folderDir(FolderItem f) {
-        if (f.path == null || !f.path.startsWith("/")) return null;
-        File d = new File(f.path);
-        return d.isDirectory() ? d : null;
-    }
-
-    /** Storage roots, the standard folders right under them (DCIM, Download, Movies…) and Android/ are left alone. */
-    private static boolean isProtectedDir(File dir) {
-        String p = dir.getAbsolutePath();
-        File root = Environment.getExternalStorageDirectory();
-        if (p.equals(root.getAbsolutePath()) || p.equals("/storage") || p.equals("/storage/emulated")) return true;
-        if (p.contains("/Android/data") || p.contains("/Android/obb") || p.endsWith("/Android")) return true;
-        File parent = dir.getParentFile();
-        if (parent == null) return true;
-        boolean underRoot = parent.getAbsolutePath().equals(root.getAbsolutePath())
-                || parent.getAbsolutePath().matches("/storage/[^/]+");           // SD card root
-        if (!underRoot) return false;
-        String[] std = {"DCIM", "Download", "Downloads", "Movies", "Pictures", "Music", "Documents", "Podcasts",
-                "Ringtones", "Alarms", "Notifications", "Audiobooks", "Recordings", "Android"};
-        for (String s : std) if (s.equalsIgnoreCase(dir.getName())) return true;
-        return false;
+    /** The internal storage ("/storage/emulated/0"): it and the standard folders in it are never deleted. */
+    private static File storageRoot() {
+        return Environment.getExternalStorageDirectory();
     }
 
     /** Direct file access: Android 11+ needs "all files" access, older versions the storage permission. */
@@ -744,26 +823,28 @@ public abstract class BaseLibraryActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("모든 파일 접근 권한 필요")
                 .setMessage(what + " 수 있으려면 '모든 파일 접근' 권한이 필요합니다.\n\n허용한 뒤 다시 시도해 주세요.")
-                .setPositiveButton("허용하러 가기", (d, w) -> {
-                    try {
-                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (Exception e) {
-                        try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
-                        catch (Exception ignored) { }
-                    }
-                })
+                .setPositiveButton("허용하러 가기", (d, w) -> openAllFilesAccessSettings())
                 .setNegativeButton("취소", null)
                 .show();
     }
 
+    private void openAllFilesAccessSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+            catch (Exception ignored) { }
+        }
+    }
+
     private void askRenameFolder(final FolderItem f) {
-        final File dir = folderDir(f);
+        final File dir = FileOps.folderDir(f);
         if (dir == null) {
             Util.toast(this, "이 폴더는 이름을 바꿀 수 없습니다");
             return;
         }
-        if (isProtectedDir(dir)) {
+        if (FileOps.isProtected(dir, storageRoot())) {
             Util.toast(this, "기본 폴더(DCIM·Download·Movies 등)는 이름을 바꿀 수 없습니다");
             return;
         }
@@ -832,84 +913,164 @@ public abstract class BaseLibraryActivity extends Activity {
         }).start();
     }
 
-    private void askDeleteFolder(final FolderItem f) {
-        final File dir = folderDir(f);
-        final int n = f.videos.size();
-        if (dir == null || !canManageFiles()) {
-            // no direct file access: let the system delete the videos (it asks for confirmation itself)
-            if (Build.VERSION.SDK_INT >= 30) {
-                List<Uri> uris = new ArrayList<>();
-                for (VideoItem v : f.videos) if (v.uri != null) uris.add(v.uri);
-                if (uris.isEmpty()) return;
-                pendingFolderDelete = f;
-                try {
-                    PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
-                    startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE_FOLDER, null, 0, 0, 0);
-                } catch (Exception e) {
-                    pendingFolderDelete = null;
-                    Util.toast(this, "삭제할 수 없습니다");
-                }
-            } else {
-                Util.toast(this, "저장소 권한이 없어 삭제할 수 없습니다");
-            }
+    /**
+     * "삭제" with folders selected: each goes with everything in it, subfolders too. Standard folders
+     * (Download, Movies…) and photo folders (in DCIM, Pictures) only lose their videos and subtitles.
+     * What goes is counted first (off the UI thread) and shown in the question.
+     */
+    private void deleteSelectedFolders() {
+        final List<FolderItem> folders = selectedFolders();
+        if (folders.isEmpty()) return;
+        if (folderDeleteBusy) {
+            Util.toast(this, "앞의 삭제가 끝나면 다시 해 주세요");
             return;
         }
+        if (!canManageFiles()) {
+            askDeleteFolderVideos(folders);
+            return;
+        }
+        folderDeleteBusy = true;
+        progress.setVisibility(View.VISIBLE);
+        final File root = storageRoot();
+        new Thread(() -> {
+            final FileOps.FolderPlan plan = FileOps.planFolderDelete(folders, root);
+            runOnUiThread(() -> {
+                folderDeleteBusy = false;
+                if (isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                if (selecting) confirmFolderDelete(plan, folders);   // not when the selection was closed meanwhile
+            });
+        }, "folder-count").start();
+    }
+
+    private void confirmFolderDelete(final FileOps.FolderPlan p, List<FolderItem> folders) {
+        boolean one = folders.size() == 1;
+        String name = "'" + folders.get(0).name + "'";
+        StringBuilder sb = new StringBuilder();
+        String title;
+        if (p.whole.isEmpty()) {
+            // only standard / photo folders: their videos go, the folders stay
+            title = "동영상 삭제";
+            sb.append(one ? name + " 폴더의 동영상 " : "선택한 폴더의 동영상 ").append(p.videos).append("개를 삭제할까요?");
+            if (p.bytes > 0) sb.append(" (").append(Util.size(p.bytes)).append(')');
+        } else {
+            title = "폴더 삭제";
+            sb.append(one ? name + " 폴더를" : "선택한 폴더 " + folders.size() + "개를").append(" 안의 파일까지 모두 삭제할까요?\n\n");
+            List<String> parts = new ArrayList<>();
+            if (p.videos > 0) parts.add("동영상 " + p.videos + "개");
+            if (p.others > 0) parts.add("다른 파일 " + p.others + "개");
+            if (p.dirs > 0) parts.add("하위 폴더 " + p.dirs + "개");
+            sb.append(parts.isEmpty() ? "폴더 안에 파일이 없습니다" : "함께 지워지는 것: " + TextUtils.join(", ", parts));
+            if (p.bytes > 0) sb.append(" (").append(Util.size(p.bytes)).append(')');
+        }
+        if (!p.keptNames.isEmpty()) {
+            String kind = p.standard && p.photo ? "기본 폴더·사진 폴더" : (p.photo ? "사진 폴더" : "기본 폴더");
+            sb.append("\n\n").append(kind).append('(').append(names(p.keptNames))
+                    .append(")는 동영상과 같은 이름의 자막만 지우고 폴더와 다른 파일은 남깁니다.");
+        } else if (p.whole.isEmpty()) {
+            sb.append("\n\n같은 이름의 자막 파일도 함께 지웁니다.");
+        }
+        sb.append("\n\n삭제한 파일은 되살릴 수 없습니다.");
         new AlertDialog.Builder(this)
-                .setTitle("폴더 삭제")
-                .setMessage("'" + f.name + "' 폴더의 동영상 " + n + "개를 삭제할까요?\n\n같은 이름의 자막 파일도 함께 지우고, 폴더에 다른 파일이 없으면 폴더도 지웁니다. 삭제한 파일은 되살릴 수 없습니다.")
-                .setPositiveButton("삭제", (d, w) -> deleteFolderFiles(f, dir))
+                .setTitle(title)
+                .setMessage(sb.toString())
+                .setPositiveButton("삭제", (d, w) -> deleteFolders(p))
                 .setNegativeButton("취소", null)
                 .show();
     }
 
-    private void deleteFolderFiles(final FolderItem f, final File dir) {
+    /** "A, B, C 외 2개". */
+    private static String names(List<String> names) {
+        int n = names.size();
+        String s = TextUtils.join(", ", n > 3 ? names.subList(0, 3) : names);
+        return n > 3 ? s + " 외 " + (n - 3) + "개" : s;
+    }
+
+    private void deleteFolders(final FileOps.FolderPlan p) {
+        if (folderDeleteBusy) return;
+        folderDeleteBusy = true;
+        exitSelection();
         progress.setVisibility(View.VISIBLE);
         final Context app = getApplicationContext();
-        final List<VideoItem> videos = new ArrayList<>(f.videos);
+        final File root = storageRoot();
+        // videos the file API cannot delete (SD card, Android 9 and older) go through MediaStore
+        final Map<String, Uri> uris = new HashMap<>();
+        List<VideoItem> known = MediaRepo.cached();
+        if (known != null) for (VideoItem v : known) if (v.path != null && v.uri != null) uris.put(v.path, v.uri);
         new Thread(() -> {
-            List<String> gone = new ArrayList<>();
-            List<File> deleted = new ArrayList<>();
-            int failed = 0;
-            for (VideoItem v : videos) {
-                File file = v.path != null ? new File(v.path) : new File(dir, v.name);
-                // SD card on Android 9 and older: through MediaStore when the file API cannot
-                if (FileOps.deleteVideo(file, v.uri, app.getContentResolver())) {
-                    gone.add(file.getAbsolutePath());
-                    deleted.add(file);
-                    HistoryDb.get(app).remove(v.key());
+            ContentResolver cr = app.getContentResolver();
+            HistoryDb db = HistoryDb.get(app);
+            List<String> scan = new ArrayList<>();
+            int gone = 0, kept = 0, failed = 0;
+            for (File dir : p.whole) {
+                FileOps.TreeResult r = FileOps.deleteTree(dir, root, uris, cr);
+                failed += r.failed;
+                if (r.gone) {
+                    gone++;
+                    db.removePrefix(dir.getAbsolutePath() + "/");   // every file in it, also ones gone before
                 } else {
-                    failed++;
+                    db.removeAll(r.paths);
                 }
+                // Android 11+ hears of deleted files by itself; older versions are told about each one
+                scan.addAll(Build.VERSION.SDK_INT >= 30 ? r.videos : r.paths);
             }
-            // all their subtitle files ("Movie.ko.srt", "Movie_eng.srt"…), so the folder can go too
-            FileOps.deleteSidecars(deleted, gone);
-            boolean folderGone = false;
-            if (!isProtectedDir(dir)) {
-                File[] left = dir.listFiles();
-                boolean onlyJunk = true;
-                if (left != null) {
-                    for (File x : left) {
-                        if (x.isFile() && (x.getName().equals(".nomedia") || x.getName().equalsIgnoreCase("thumbs.db"))) continue;
-                        onlyJunk = false;
-                        break;
-                    }
-                }
-                if (onlyJunk) {
-                    if (left != null) for (File x : left) //noinspection ResultOfMethodCallIgnored
-                        x.delete();
-                    folderGone = dir.delete();
-                }
+            for (FolderItem f : p.videosOnly) {
+                File dir = FileOps.folderDir(f);
+                FileOps.TreeResult r = FileOps.deleteVideosIn(dir, f.videos, cr, dir != null && !FileOps.isProtected(dir, root));
+                failed += r.failed;
+                db.removeAll(r.paths);
+                if (r.gone) gone++;
+                else kept++;
+                scan.addAll(r.paths);
             }
-            rescan(gone);
-            final int bad = failed;
-            final boolean removed = folderGone;
+            rescan(scan);
+            final int g = gone, k = kept, bad = failed;
             runOnUiThread(() -> {
+                folderDeleteBusy = false;
                 progress.setVisibility(View.GONE);
-                if (bad > 0) Util.toast(this, (videos.size() - bad) + "개를 삭제했습니다. " + bad + "개는 지우지 못했습니다");
-                else Util.toast(this, removed ? "폴더를 삭제했습니다" : "동영상을 삭제했습니다 (폴더에 다른 파일이 있어 폴더는 남겼습니다)");
-                refreshAfterFolderChange();
+                Util.toast(this, folderDeleteReport(g, k, bad));
+                if (!isDestroyed()) refreshAfterFolderChange();
             });
-        }).start();
+        }, "delete-folders").start();
+    }
+
+    private static String folderDeleteReport(int gone, int kept, int failed) {
+        if (failed > 0) return (gone > 0 ? "폴더 " + gone + "개를 삭제했습니다. " : "") + "지우지 못한 파일이 " + failed + "개 있습니다";
+        if (kept == 0) return gone == 1 ? "폴더를 삭제했습니다" : "폴더 " + gone + "개를 삭제했습니다";
+        if (gone == 0) return "동영상을 삭제했습니다 (기본·사진 폴더는 남겼습니다)";
+        return "폴더 " + gone + "개를 삭제하고, 기본·사진 폴더 " + kept + "개는 동영상만 지웠습니다";
+    }
+
+    /** No direct file access: only the videos can go, through Android's own confirmation. */
+    private void askDeleteFolderVideos(final List<FolderItem> folders) {
+        if (Build.VERSION.SDK_INT < 30) {
+            Util.toast(this, "저장소 권한이 없어 삭제할 수 없습니다");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("모든 파일 접근 권한 필요")
+                .setMessage("폴더를 안의 파일까지 모두 지우려면 '모든 파일 접근' 권한이 필요합니다.\n\n권한 없이 폴더 안의 동영상만 지울 수도 있습니다.")
+                .setPositiveButton("허용하러 가기", (d, w) -> openAllFilesAccessSettings())
+                .setNeutralButton("동영상만 삭제", (d, w) -> requestFolderVideosDelete(folders))
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private void requestFolderVideosDelete(List<FolderItem> folders) {
+        List<Uri> uris = new ArrayList<>();
+        for (FolderItem f : folders) for (VideoItem v : f.videos) if (v.uri != null) uris.add(v.uri);
+        if (uris.isEmpty()) {
+            Util.toast(this, "삭제할 수 없습니다");
+            return;
+        }
+        pendingFolderDelete = folders;
+        try {
+            PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+            startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE_FOLDER, null, 0, 0, 0);
+        } catch (Exception e) {
+            pendingFolderDelete = null;
+            Util.toast(this, "삭제할 수 없습니다");
+        }
     }
 
     /** Tells MediaStore about moved / deleted files so the lists are right straight away. */
@@ -1077,10 +1238,13 @@ public abstract class BaseLibraryActivity extends Activity {
                 refreshAfterFolderChange();
             }
         } else if (requestCode == REQ_DELETE_FOLDER) {
-            FolderItem f = pendingFolderDelete;
+            List<FolderItem> folders = pendingFolderDelete;
             pendingFolderDelete = null;
-            if (f != null && resultCode == RESULT_OK) {
-                for (VideoItem v : f.videos) HistoryDb.get(this).remove(v.key());
+            if (folders != null && resultCode == RESULT_OK) {
+                exitSelection();
+                List<String> keys = new ArrayList<>();
+                for (FolderItem f : folders) for (VideoItem v : f.videos) keys.add(v.key());
+                HistoryDb.get(this).removeAll(keys);
                 Util.toast(this, "동영상을 삭제했습니다");
                 refreshAfterFolderChange();
             }

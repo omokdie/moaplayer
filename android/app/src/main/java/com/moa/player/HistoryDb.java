@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -161,21 +162,15 @@ public final class HistoryDb extends SQLiteOpenHelper {
 
     /** A folder was renamed: entries keyed by a path inside it move along. */
     public synchronized void renamePrefix(String fromDir, String toDir, String newFolderName) {
-        Cursor c = null;
         try {
             SQLiteDatabase db = getWritableDatabase();
-            c = db.rawQuery("SELECT key FROM history WHERE substr(key, 1, ?) = ?", new String[]{String.valueOf(fromDir.length()), fromDir});
-            List<String> keys = new ArrayList<>();
-            while (c.moveToNext()) keys.add(c.getString(0));
-            for (String k : keys) {
+            for (String k : keysUnder(db, fromDir)) {
                 ContentValues v = new ContentValues();
                 v.put("key", toDir + k.substring(fromDir.length()));
                 if (newFolderName != null) v.put("folder", newFolderName);
                 db.updateWithOnConflict("history", v, "key=?", new String[]{k}, SQLiteDatabase.CONFLICT_REPLACE);
             }
         } catch (Exception ignored) {
-        } finally {
-            if (c != null) c.close();
         }
     }
 
@@ -250,5 +245,55 @@ public final class HistoryDb extends SQLiteOpenHelper {
             getWritableDatabase().delete("history", "key=?", new String[]{key});
         } catch (Exception ignored) {
         }
+    }
+
+    /** Files that were deleted: their entries go, all in one transaction. */
+    public synchronized void removeAll(Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        SQLiteDatabase db;
+        try {
+            db = getWritableDatabase();
+            db.beginTransaction();
+        } catch (Exception e) {
+            return;
+        }
+        try {
+            for (String k : keys) db.delete("history", "key=?", new String[]{k});
+            db.setTransactionSuccessful();
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                db.endTransaction();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** A folder was deleted with everything in it: the entries of all files inside it go. */
+    public synchronized void removePrefix(String dir) {
+        if (dir == null || dir.isEmpty()) return;
+        try {
+            removeAll(keysUnder(getReadableDatabase(), dir));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Keys that start with {@code dir}. Compared in Java: SQLite's substr() counts characters, Java
+     * strings count UTF-16 units, so names with emoji would not match there.
+     */
+    private static List<String> keysUnder(SQLiteDatabase db, String dir) {
+        List<String> keys = new ArrayList<>();
+        Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT key FROM history", null);
+            while (c.moveToNext()) {
+                String k = c.getString(0);
+                if (k != null && k.startsWith(dir)) keys.add(k);
+            }
+        } finally {
+            if (c != null) c.close();
+        }
+        return keys;
     }
 }

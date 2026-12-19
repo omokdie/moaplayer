@@ -28,7 +28,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MainActivity extends BaseLibraryActivity {
     private static final int REQ_PERM = 11;
 
-    private FolderAdapter folderAdapter;
     private List<VideoItem> all = new ArrayList<>();
     private List<FolderItem> folders = new ArrayList<>();
     private boolean searchMode;
@@ -51,13 +50,13 @@ public class MainActivity extends BaseLibraryActivity {
         grid.setOnItemClickListener((parent, view, pos, id) -> {
             if (searchMode) {
                 if (!onVideoTapWhileSelecting(pos)) PlayerActivity.play(this, videoAdapter.getItems(), pos, false);
-            } else {
+            } else if (!onFolderTapWhileSelecting(pos)) {
                 openFolder(folderAdapter.getItem(pos));
             }
         });
         grid.setOnItemLongClickListener((parent, view, pos, id) -> {
             if (searchMode) onVideoLongPress(pos);   // search results: select like in a folder
-            else showFolderActions(folderAdapter.getItem(pos));
+            else onFolderLongPress(pos);             // folders: select several (play, mark, rename, delete)
             return true;
         });
         emptyButton.setOnClickListener(v -> requestMediaPermission());
@@ -224,8 +223,8 @@ public class MainActivity extends BaseLibraryActivity {
             videoAdapter.setGrid(showingVideoGrid());
             videoAdapter.setItems(res);
             videoAdapter.setLastKey(lastPlayedKey());
-            syncSelection();
         }
+        syncSelection();   // selected folders or search results that are gone drop out
         applyColumns();
         if (all.isEmpty()) showEmpty(getString(R.string.no_videos), false);
         else if (searchMode && videoAdapter.getCount() == 0) showEmpty("검색 결과가 없습니다", false);
@@ -259,7 +258,7 @@ public class MainActivity extends BaseLibraryActivity {
 
     private void setSearchMode(boolean on) {
         if (searchMode == on) return;
-        if (!on) exitSelection();
+        exitSelection();   // selected folders or search results: the list changes
         searchMode = on;
         grid.setAdapter(on ? videoAdapter : folderAdapter);
         // Do not invalidate the options menu here: that would collapse the open search box.

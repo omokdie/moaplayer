@@ -2,14 +2,20 @@ package com.moa.player;
 
 import android.content.ContentResolver;
 import android.net.Uri;
+import android.os.Build;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,7 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Moving, copying, renaming and deleting video files together with their subtitle files. */
+/** Moving, copying, renaming and deleting video files together with their subtitle files, and deleting whole folders. */
 final class FileOps {
     private FileOps() {}
 
@@ -243,6 +249,302 @@ final class FileOps {
                 if (del >= 0 && del > keep && s.delete()) gone.add(s.getAbsolutePath());
             }
         }
+    }
+
+    // ------------------------------------------------------------------ folders: which ones are safe, delete with everything inside
+
+    /** Standard folders right under a storage root: never renamed, never deleted as a whole. */
+    private static final String[] STANDARD_DIRS = {"DCIM", "Download", "Downloads", "Movies", "Pictures", "Music",
+            "Documents", "Podcasts", "Ringtones", "Alarms", "Notifications", "Audiobooks", "Recordings", "Android"};
+
+    /** Number of names in a path: "/storage/emulated/0" has 3. */
+    static int segments(String path) {
+        int n = 0;
+        for (String s : path.split("/")) if (!s.isEmpty()) n++;
+        return n;
+    }
+
+    /**
+     * A storage root or anything above one: the internal storage ({@code root}, "/storage/emulated/0"),
+     * an SD card ("/storage/1234-5678"), "/storage", "/sdcard"…
+     */
+    static boolean isStorageRoot(File dir, File root) {
+        String p = dir.getAbsolutePath();
+        if (p.equals(root.getAbsolutePath())) return true;
+        int n = segments(p);
+        return n < 3 || (n == 3 && p.startsWith("/storage/emulated/"));
+    }
+
+    /** Storage roots, the standard folders right under them (DCIM, Download, Movies…) and Android/ are left alone. */
+    static boolean isProtectedDir(File dir, File root) {
+        if (isStorageRoot(dir, root)) return true;
+        String p = dir.getAbsolutePath().toLowerCase(Locale.ROOT);
+        if (p.contains("/android/data") || p.contains("/android/obb") || p.endsWith("/android")) return true;
+        File parent = dir.getParentFile();
+        if (parent == null) return true;
+        if (!isStorageRoot(parent, root)) return false;
+        for (String s : STANDARD_DIRS) if (s.equalsIgnoreCase(dir.getName())) return true;
+        return false;
+    }
+
+    /** In DCIM or Pictures (camera, screenshots…): deleting such a folder never takes its photos. */
+    static boolean isPhotoDir(File dir, File root) {
+        for (File d = dir; d != null && !isStorageRoot(d, root); d = d.getParentFile()) {
+            File parent = d.getParentFile();
+            if (parent == null) return false;
+            if (isStorageRoot(parent, root)) {
+                return d.getName().equalsIgnoreCase("DCIM") || d.getName().equalsIgnoreCase("Pictures");
+            }
+        }
+        return false;
+    }
+
+    private static File canonical(File f) {
+        try {
+            return f.getCanonicalFile();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * {@link #isProtectedDir} for the path and for where it really leads ("/sdcard/Movies" is
+     * "/storage/emulated/0/Movies"). When that cannot be told, the folder counts as protected.
+     */
+    static boolean isProtected(File dir, File root) {
+        File c = canonical(dir);
+        return c == null || isProtectedDir(dir, root) || isProtectedDir(c, root);
+    }
+
+    /** {@link #isPhotoDir} for the path and for where it really leads. */
+    static boolean isPhoto(File dir, File root) {
+        File c = canonical(dir);
+        return isPhotoDir(dir, root) || (c != null && isPhotoDir(c, root));
+    }
+
+    /** A symbolic link: removed itself, never followed (it may point anywhere). */
+    static boolean isLink(File f) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                return Files.isSymbolicLink(f.toPath());
+            } catch (RuntimeException e) {
+                return true;   // cannot tell: do not go in
+            }
+        }
+        return resolvesElsewhere(f);
+    }
+
+    /** Android 7 (no java.nio.file): where a link really leads differs from its own path. */
+    static boolean resolvesElsewhere(File f) {
+        try {
+            File parent = f.getParentFile();
+            File c = parent == null ? f : new File(parent.getCanonicalFile(), f.getName());
+            return !c.getCanonicalPath().equals(c.getAbsolutePath());
+        } catch (IOException | RuntimeException e) {
+            return true;   // cannot tell: do not go in
+        }
+    }
+
+    /** ".nomedia" and "Thumbs.db": a folder holding only these counts as empty. */
+    private static boolean isJunk(String name) {
+        return name.equals(".nomedia") || name.equalsIgnoreCase("thumbs.db");
+    }
+
+    /** What a folder holds, all the way down. */
+    static final class TreeCount {
+        int videos, others, dirs;   // dirs: subfolders, not the folder itself
+        long bytes;
+    }
+
+    static TreeCount countTree(File dir) {
+        TreeCount c = new TreeCount();
+        Deque<File> todo = new ArrayDeque<>();
+        todo.push(dir);
+        while (!todo.isEmpty()) {
+            File[] kids = todo.pop().listFiles();
+            if (kids == null) continue;
+            for (File k : kids) {
+                if (k.isDirectory() && !isLink(k)) {
+                    c.dirs++;
+                    todo.push(k);
+                    continue;
+                }
+                if (MediaRepo.isVideoName(k.getName())) c.videos++;
+                else c.others++;
+                c.bytes += k.length();
+            }
+        }
+        return c;
+    }
+
+    static final class TreeResult {
+        /** Files and folders that could not be deleted. */
+        int failed;
+        /** The folder itself is gone. */
+        boolean gone;
+        /** Deleted files and folders (history entries go, the media scanner is told). */
+        final List<String> paths = new ArrayList<>();
+        /** The videos among them. */
+        final List<String> videos = new ArrayList<>();
+    }
+
+    /**
+     * Deletes a folder with everything in it: files (hidden ones too) and subfolders. A link is
+     * removed itself, never followed. A video that the file API cannot delete (SD card, Android 9
+     * and older) goes through MediaStore when {@code uris} knows it. Never a storage root or a
+     * standard folder ({@link #isProtected}), never a folder that is itself a link. Not on the UI thread.
+     */
+    static TreeResult deleteTree(File dir, File root, Map<String, Uri> uris, ContentResolver cr) {
+        TreeResult r = new TreeResult();
+        if (!dir.exists() && !isLink(dir)) {
+            r.gone = true;   // deleted meanwhile (another app, an earlier delete)
+            return r;
+        }
+        if (segments(dir.getAbsolutePath()) < 3 || !dir.isDirectory() || isLink(dir) || isProtected(dir, root)) {
+            r.failed++;
+            return r;
+        }
+        List<File> dirs = new ArrayList<>();   // each one before the folders inside it
+        Deque<File> todo = new ArrayDeque<>();
+        todo.push(dir);
+        while (!todo.isEmpty()) {
+            File d = todo.pop();
+            dirs.add(d);
+            File[] kids = d.listFiles();
+            if (kids == null) continue;   // unreadable: it stays (and is counted when it cannot go)
+            for (File k : kids) {
+                if (k.isDirectory() && !isLink(k)) {
+                    todo.push(k);
+                    continue;
+                }
+                String path = k.getAbsolutePath();
+                boolean video = MediaRepo.isVideoName(k.getName());
+                boolean ok = video ? deleteVideo(k, uris != null ? uris.get(path) : null, cr) : k.delete() || !k.exists();
+                if (!ok) {
+                    r.failed++;
+                    continue;
+                }
+                r.paths.add(path);
+                if (video) r.videos.add(path);
+            }
+        }
+        // the deepest folders first: each is empty by the time it is deleted
+        for (int i = dirs.size() - 1; i >= 0; i--) {
+            File d = dirs.get(i);
+            if (d.delete() || !d.exists()) r.paths.add(d.getAbsolutePath());
+            else r.failed++;
+        }
+        r.gone = !dir.exists();
+        return r;
+    }
+
+    /**
+     * Deletes the given videos of a folder with their subtitle files; the other files stay. With
+     * {@code removeEmpty} the folder goes too when nothing but ".nomedia" / "Thumbs.db" is left.
+     * {@code dir} may be null (MediaStore gave no real folder): then only videos with a path go.
+     */
+    static TreeResult deleteVideosIn(File dir, List<VideoItem> videos, ContentResolver cr, boolean removeEmpty) {
+        TreeResult r = new TreeResult();
+        List<File> deleted = new ArrayList<>();
+        for (VideoItem v : videos) {
+            File f = v.path != null ? new File(v.path) : (dir != null && v.name != null ? new File(dir, v.name) : null);
+            if (f != null && deleteVideo(f, v.uri, cr)) {
+                deleted.add(f);
+                r.paths.add(f.getAbsolutePath());
+                r.videos.add(f.getAbsolutePath());
+            } else {
+                r.failed++;
+            }
+        }
+        // all their subtitle files ("Movie.ko.srt", "Movie_eng.srt"…)
+        deleteSidecars(deleted, r.paths);
+        if (dir != null && removeEmpty && dir.isDirectory() && !isLink(dir)) {
+            File[] left = dir.listFiles();
+            boolean onlyJunk = left != null;
+            if (left != null) {
+                for (File x : left) {
+                    if (!x.isFile() || !isJunk(x.getName())) {
+                        onlyJunk = false;
+                        break;
+                    }
+                }
+            }
+            if (onlyJunk) {
+                for (File x : left) //noinspection ResultOfMethodCallIgnored
+                    x.delete();
+                if (dir.delete()) r.paths.add(dir.getAbsolutePath());
+            }
+        }
+        r.gone = dir == null || !dir.exists();
+        return r;
+    }
+
+    /** What "삭제" does with selected folders, worked out (and counted) before asking. */
+    static final class FolderPlan {
+        /** Deleted with everything in them (a folder inside another one that goes is left out: it goes along). */
+        final List<File> whole = new ArrayList<>();
+        /** Standard folders, photo folders and folders without a real directory: only their videos (and subtitles) go. */
+        final List<FolderItem> videosOnly = new ArrayList<>();
+        /** Names of the standard / photo folders among them, which stay. */
+        final List<String> keptNames = new ArrayList<>();
+        /** Kinds of the folders that stay: standard ones (Download, Movies…), photo ones (DCIM, Pictures). */
+        boolean standard, photo;
+        /** Everything that goes: videos, other files, subfolders, bytes. */
+        int videos, others, dirs;
+        long bytes;
+    }
+
+    /** Real directory behind a folder entry (null when MediaStore gave no path or it is gone). */
+    static File folderDir(FolderItem f) {
+        if (f.path == null || !f.path.startsWith("/")) return null;
+        File d = new File(f.path);
+        return d.isDirectory() ? d : null;
+    }
+
+    /** Not on the UI thread: counts everything inside the folders that go whole. */
+    static FolderPlan planFolderDelete(List<FolderItem> folders, File root) {
+        FolderPlan p = new FolderPlan();
+        List<File> whole = new ArrayList<>();
+        List<FolderItem> only = new ArrayList<>();
+        for (FolderItem f : folders) {
+            File dir = folderDir(f);
+            if (dir != null && !isLink(dir) && !isProtected(dir, root) && !isPhoto(dir, root)) whole.add(dir);
+            else only.add(f);
+        }
+        // shortest paths first: a folder inside one that goes whole is already covered
+        Collections.sort(whole, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return a.getAbsolutePath().length() - b.getAbsolutePath().length();
+            }
+        });
+        for (File d : whole) if (!inside(d, p.whole)) p.whole.add(d);
+        for (FolderItem f : only) {
+            if (f.path != null && f.path.startsWith("/") && inside(new File(f.path), p.whole)) continue;
+            p.videosOnly.add(f);
+            p.videos += f.videos.size();
+            p.bytes += Math.max(0, f.totalSize);
+            File dir = folderDir(f);
+            if (dir == null) continue;
+            p.keptNames.add(f.name);
+            if (isPhoto(dir, root)) p.photo = true;
+            else p.standard = true;
+        }
+        for (File d : p.whole) {
+            TreeCount c = countTree(d);
+            p.videos += c.videos;
+            p.others += c.others;
+            p.dirs += c.dirs;
+            p.bytes += c.bytes;
+        }
+        return p;
+    }
+
+    /** Whether {@code d} is one of {@code dirs} or inside one of them. */
+    private static boolean inside(File d, List<File> dirs) {
+        String p = d.getAbsolutePath() + "/";
+        for (File x : dirs) if (p.startsWith(x.getAbsolutePath() + "/")) return true;
+        return false;
     }
 
     // ------------------------------------------------------------------ move / copy

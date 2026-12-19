@@ -217,6 +217,11 @@ public final class MediaRepo {
             "ts", "m2ts", "mts", "m2t", "tp", "trp", "mpg", "mpeg", "mpe", "m2v", "vob", "ogv", "ogm", "divx",
             "rm", "rmvb", "mxf", "dv"));
 
+    /** Whether a file name looks like a video (by its extension). */
+    static boolean isVideoName(String name) {
+        return VIDEO_EXT.contains(Util.ext(name));
+    }
+
     /** Files scanned once that did not become videos ("path|size|time"): left alone until they change. */
     private static final Set<String> notVideo = Collections.synchronizedSet(new HashSet<String>());
 
